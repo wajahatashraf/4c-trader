@@ -48,6 +48,8 @@ SPORT_VALUES = {
     "atp_singles": "485,485/0,1",
     "wta_singles": "487,487/0,1",
     "ufc": "221,221/0,1",
+    "golf": "250,250/0,1"
+
 }
 
 SPORT_ALIASES = {
