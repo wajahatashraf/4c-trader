@@ -1,0 +1,492 @@
+# bet_placer.py
+# ─────────────────────────────────────────────────────────────
+# 3-step bet placement: compile → send → readback
+# Max wager retry, payload builders
+# ─────────────────────────────────────────────────────────────
+
+import json
+import time
+
+from game_matcher import fetch_live_games, wager_post
+from odds import normalize_team, extract_line_data, format_odds, odds_within_tolerance, get_team_names, extract_max_wager
+from session import lock, relogin
+from telegram import (
+    send_telegram_message,
+    send_failed_bet_message,
+    send_bet_success_notification,
+    send_bet_failure_notification,
+    route_notification,
+    _fmt_odds,
+)
+
+
+# ═══════════════════════════════════════════════════════════════
+#  BET TYPE CODES
+# ═══════════════════════════════════════════════════════════════
+
+# Bets[].Id = "{gameId}_{betTypeCode}_{base}_{price}"
+BET_TYPE_CODES = {
+    ("spread", "visitor"):    0,
+    ("spread", "home"):       1,
+    ("total", "over"):        2,
+    ("total", "under"):       3,
+    ("moneyline", "visitor"): 4,
+    ("moneyline", "home"):    5,
+}
+
+
+def get_bet_type_code(bet_type, team):
+    team = team.lower() if team else ""
+    if bet_type == "total":
+        if team in ("over", "visitor"):
+            return BET_TYPE_CODES.get(("total", "over"), 2)
+        return BET_TYPE_CODES.get(("total", "under"), 3)
+    return BET_TYPE_CODES.get((bet_type, team), 0)
+
+
+# ═══════════════════════════════════════════════════════════════
+#  PAYLOAD BUILDERS
+# ═══════════════════════════════════════════════════════════════
+
+def build_compile_payload(game, bet_to_place, actual_handicap, actual_odds, bet_type, team):
+    """Build payload for /v1/wagers/0/compile."""
+    game_id = game.get("id", 0)
+    initial_base = actual_handicap if actual_handicap else 0
+    initial_price = int(actual_odds) if actual_odds else 0
+    type_code = get_bet_type_code(bet_type, team)
+    bet_id = f"{game_id}_{type_code}_{initial_base}_{initial_price}"
+
+    return {
+        "BetType": 0,
+        "AmountType": 0,
+        "Amount": bet_to_place["amount"],
+        "TeaserBuy": 0,
+        "Id": 0,
+        "SlotId": 0,
+        "OpenSlots": 0,
+        "UseFreePlay": False,
+        "Bets": [{
+            "Id": bet_id,
+            "TeaserId": None,
+            "InitialPrice": initial_price,
+            "InitialBase": initial_base,
+            "BidPrice": initial_price,
+            "BidBase": 0,
+        }],
+    }
+
+
+def build_send_payload(game, bet_to_place, actual_handicap, actual_odds, bet_type, team):
+    """Build payload for /v1/wagers/0/send (same as compile + Amount per bet)."""
+    game_id = game.get("id", 0)
+    initial_base = actual_handicap if actual_handicap else 0
+    initial_price = int(actual_odds) if actual_odds else 0
+    type_code = get_bet_type_code(bet_type, team)
+    bet_id = f"{game_id}_{type_code}_{initial_base}_{initial_price}"
+
+    return {
+        "BetType": 0,
+        "AmountType": 0,
+        "Amount": bet_to_place["amount"],
+        "TeaserBuy": 0,
+        "Id": 0,
+        "SlotId": 0,
+        "OpenSlots": 0,
+        "UseFreePlay": False,
+        "Bets": [{
+            "Id": bet_id,
+            "TeaserId": None,
+            "Amount": bet_to_place["amount"],
+            "InitialPrice": initial_price,
+            "InitialBase": initial_base,
+            "BidPrice": initial_price,
+            "BidBase": 0,
+        }],
+    }
+
+
+# ═══════════════════════════════════════════════════════════════
+#  PLACE BET  (3-step: compile → send → readback)
+# ═══════════════════════════════════════════════════════════════
+
+def place_bet(game, bet_to_place, attempt=1, max_attempts=3,
+              start_time=None, is_aggregator_bet=False, retries_attempted=None):
+    """
+    Place a bet on Love23:
+      1. POST /v1/wagers/0/compile → validate
+      2. POST /v1/wagers/0/send   → place (get ticketId)
+      3. GET  /v1/players/{ticketId}/readback → confirm
+    """
+    import session
+
+    print(f"🎯 Placing bet (attempt {attempt}/{max_attempts}) (Love23) | Aggregator: {is_aggregator_bet}")
+
+    bet_type = bet_to_place.get("type")
+    team = normalize_team(bet_to_place.get("team"))
+    sport_name = bet_to_place.get("sport_name", "").upper()
+
+    expected_odds = bet_to_place.get("odds") or bet_to_place.get("oddds")
+    if isinstance(expected_odds, str):
+        try:
+            expected_odds = int(expected_odds)
+        except ValueError:
+            pass
+    expected_handicap = bet_to_place.get("handicap")
+
+    rotation, actual_handicap, actual_odds = extract_line_data(game, bet_type, team)
+
+    expected_vs_actual = {
+        "expected_odds": expected_odds,
+        "actual_odds": actual_odds,
+        "expected_handicap": expected_handicap,
+        "actual_handicap": actual_handicap,
+    }
+
+    # ── Validate odds ──
+    odds_acceptable = _are_odds_acceptable(expected_odds, actual_odds, is_aggregator_bet)
+    handicap_match = True if expected_handicap is None else (
+        abs(float(actual_handicap) - float(expected_handicap)) < 0.01
+        if actual_handicap is not None else False
+    )
+    odds_changed = (expected_odds is not None and actual_odds is not None
+                    and int(expected_odds) != int(actual_odds))
+
+    if not odds_acceptable or not handicap_match:
+        print(f"❌ Validation failed: Odds acceptable={odds_acceptable}, Handicap match={handicap_match}")
+        return _fail(game, bet_to_place, "Odds/Handicap mismatch - bet not placed",
+                     expected_vs_actual, start_time, is_aggregator_bet,
+                     retries_attempted=retries_attempted)
+
+    if not rotation:
+        return _fail(game, bet_to_place, f"No rotation found for {bet_type}/{team}",
+                     expected_vs_actual, start_time, is_aggregator_bet,
+                     retries_attempted=retries_attempted)
+
+    compile_path = "/v1/wagers/0/compile"
+    send_path = "/v1/wagers/0/send"
+
+    compile_payload = build_compile_payload(game, bet_to_place, actual_handicap, actual_odds, bet_type, team)
+    send_payload = build_send_payload(game, bet_to_place, actual_handicap, actual_odds, bet_type, team)
+
+    print(f"📦 {bet_type} | rot:{rotation} | ${bet_to_place['amount']}")
+
+    # ─────────────────────────────────────────────────────────
+    #  STEP 1: Compile
+    # ─────────────────────────────────────────────────────────
+    try:
+        with lock:
+            compile_resp = wager_post(compile_path, payload=compile_payload, timeout=15)
+            raw_response = compile_resp.text
+
+        if compile_resp.status_code in (401, 403):
+            raise RuntimeError(f"AUTH_EXPIRED: compile returned {compile_resp.status_code}")
+        if compile_resp.status_code == 500:
+            raise RuntimeError("SERVER_500: compile returned 500")
+        if not raw_response.strip() or raw_response.strip()[0] not in ('{', '['):
+            raise RuntimeError(f"Non-JSON compile response (HTTP {compile_resp.status_code}): {raw_response[:200]}")
+
+    except RuntimeError as e:
+        err = str(e)
+        print(f"❌ Compile API failed: {err}")
+        if attempt < max_attempts:
+            return _relogin_and_retry(game, bet_to_place, sport_name, attempt, max_attempts,
+                                      start_time, is_aggregator_bet, retries_attempted=retries_attempted)
+        return _fail(game, bet_to_place, f"Compile error: {err}",
+                     expected_vs_actual, start_time, is_aggregator_bet,
+                     retries_attempted=retries_attempted)
+    except Exception as e:
+        print(f"❌ Compile API failed: {e}")
+        return _fail(game, bet_to_place, f"Compile error: {e}",
+                     expected_vs_actual, start_time, is_aggregator_bet,
+                     retries_attempted=retries_attempted)
+
+    try:
+        compile_response = json.loads(raw_response)
+
+        # Check for error
+        compile_msg = compile_response.get("msg")
+        compile_bets = compile_response.get("bets", [])
+
+        if compile_msg:
+            print(f"❌ Compile error: {compile_msg}")
+            return _fail(game, bet_to_place, f"Compile error: {compile_msg}",
+                         expected_vs_actual, start_time, is_aggregator_bet, response=compile_response,
+                         retries_attempted=retries_attempted)
+
+        if not compile_bets:
+            print("❌ Compile returned empty bets")
+            if attempt < max_attempts:
+                time.sleep(0.5)
+                refreshed = _refresh_game(game, sport_name)
+                if refreshed:
+                    return place_bet(refreshed, bet_to_place, attempt + 1, max_attempts,
+                                     start_time, is_aggregator_bet, retries_attempted=retries_attempted)
+            return _fail(game, bet_to_place, "Compile returned empty bets",
+                         expected_vs_actual, start_time, is_aggregator_bet, response=compile_response,
+                         retries_attempted=retries_attempted)
+
+        # Bet-level messages
+        for b in compile_bets:
+            bet_msg = b.get("msg")
+            if bet_msg:
+                print(f"⚠️ Bet-level message in compile: {bet_msg}")
+                return _fail(game, bet_to_place, f"Compile bet error: {bet_msg}",
+                             expected_vs_actual, start_time, is_aggregator_bet, response=compile_response,
+                             retries_attempted=retries_attempted)
+
+        bet_limit = compile_bets[0].get("limit", 0)
+        if bet_limit and bet_to_place["amount"] > bet_limit:
+            print(f"⚠️ Amount ${bet_to_place['amount']} exceeds limit ${bet_limit}")
+        print(f"✅ Compile OK (limit: ${bet_limit}) — sending...")
+
+        # ─────────────────────────────────────────────────────
+        #  STEP 2: Send
+        # ─────────────────────────────────────────────────────
+        with lock:
+            send_resp = wager_post(send_path, payload=send_payload, timeout=15)
+            send_raw = send_resp.text
+
+        if send_resp.status_code in (401, 403):
+            raise RuntimeError(f"AUTH_EXPIRED: send returned {send_resp.status_code}")
+        if not send_raw.strip() or send_raw.strip()[0] not in ('{', '['):
+            raise RuntimeError(f"Non-JSON send response (HTTP {send_resp.status_code}): {send_raw[:200]}")
+
+        send_response = json.loads(send_raw)
+        ticket_id = send_response.get("ticketId")
+        send_error = send_response.get("msg")
+
+        # ── Max wager limit retry ──
+        if send_error and not ticket_id:
+            max_wager = extract_max_wager(send_error)
+            if max_wager and max_wager > 0 and float(bet_to_place.get("amount", 0)) > max_wager:
+                result = _handle_max_wager_retry(
+                    game, bet_to_place, max_wager, send_path, actual_handicap,
+                    actual_odds, bet_type, team, expected_vs_actual, compile_response,
+                    start_time, is_aggregator_bet, attempt, session,
+                    retries_attempted=retries_attempted,
+                )
+                if result is not None:
+                    return result
+
+            # Original failure
+            return _fail(game, bet_to_place, f"Send error: {send_error}",
+                         expected_vs_actual, start_time, is_aggregator_bet, response=send_response,
+                         retries_attempted=retries_attempted)
+
+        if not ticket_id:
+            return _fail(game, bet_to_place, "No ticketId in send response",
+                         expected_vs_actual, start_time, is_aggregator_bet, response=send_response,
+                         retries_attempted=retries_attempted)
+
+        # ─────────────────────────────────────────────────────
+        #  STEP 3: Readback (non-fatal)
+        # ─────────────────────────────────────────────────────
+        readback_data = _do_readback(ticket_id, session)
+        send_response["_readback"] = readback_data
+
+        # ── SUCCESS ──
+        print(f"✅ Bet placed and confirmed! Ticket: {ticket_id}")
+        result = {
+            "success": True,
+            "attempts": attempt,
+            "ticket_id": str(ticket_id),
+            "ticket_number": str(ticket_id),
+            "compile_response": compile_response,
+            "send_response": send_response,
+            "readback": readback_data,
+            "save_response": send_response,
+        }
+        time_taken = time.time() - start_time if start_time else None
+        send_bet_success_notification(
+            game, bet_to_place, send_response,
+            expected_vs_actual if odds_changed else None,
+            time_taken, is_aggregator_bet=is_aggregator_bet,
+            retries_attempted=retries_attempted,
+        )
+        return result
+
+    except Exception as e:
+        print(f"❌ Exception placing bet: {e}")
+        if attempt < max_attempts:
+            return _relogin_and_retry(game, bet_to_place, sport_name, attempt, max_attempts,
+                                      start_time, is_aggregator_bet, retries_attempted=retries_attempted)
+        return _fail(game, bet_to_place, str(e), expected_vs_actual, start_time, is_aggregator_bet,
+                     retries_attempted=retries_attempted)
+
+
+# ═══════════════════════════════════════════════════════════════
+#  PRIVATE HELPERS
+# ═══════════════════════════════════════════════════════════════
+
+def _are_odds_acceptable(expected, actual, is_aggregator):
+    if expected is None or actual is None:
+        return expected is None
+    exp_val, act_val = int(expected), int(actual)
+    if exp_val == act_val:
+        return True
+    if is_aggregator:
+        print(f"🔆 Aggregator: exact match required. Expected {format_odds(exp_val)} got {format_odds(act_val)} — REJECTED")
+        return False
+    if act_val >= exp_val:
+        return True
+    if odds_within_tolerance(act_val, exp_val, tolerance=3):
+        print(f"⚡ Odds within tolerance ({format_odds(exp_val)} → {format_odds(act_val)})")
+        return True
+    return False
+
+
+def _fail(game, bet_to_place, error_msg, expected_vs_actual=None,
+          start_time=None, is_aggregator_bet=False, response=None, retries_attempted=None):
+    error_result = {"success": False, "error": error_msg}
+    if response:
+        error_result["response"] = response
+    time_taken = time.time() - start_time if start_time else None
+    send_bet_failure_notification(game, bet_to_place, error_result, expected_vs_actual,
+                                  time_taken=time_taken, is_aggregator_bet=is_aggregator_bet,
+                                  retries_attempted=retries_attempted)
+    return error_result
+
+
+def _refresh_game(game, sport_name):
+    live_games = fetch_live_games(sport=sport_name)
+    return live_games.get(str(game.get("id")))
+
+
+def _relogin_and_retry(game, bet_to_place, sport_name, attempt, max_attempts,
+                       start_time, is_aggregator_bet, retries_attempted=None):
+    print(f"🔄 Relogin and retry (attempt {attempt + 1}/{max_attempts})")
+    relogin()
+    time.sleep(1.5)
+    refreshed = _refresh_game(game, sport_name)
+    if refreshed:
+        return place_bet(refreshed, bet_to_place, attempt + 1, max_attempts,
+                         start_time, is_aggregator_bet, retries_attempted=retries_attempted)
+    return _fail(game, bet_to_place, "Game not found after relogin", start_time=start_time,
+                 is_aggregator_bet=is_aggregator_bet, retries_attempted=retries_attempted)
+
+
+def _do_readback(ticket_id, session):
+    """Readback is non-critical — never fails the bet."""
+    readback_data = {}
+    try:
+        readback_path = f"/v1/players/{ticket_id}/readback"
+        rb_resp = session.api.get(readback_path, timeout=10)
+        if rb_resp.status_code == 200:
+            readback_data = rb_resp.json()
+            wagers = readback_data.get("wagers", [])
+            if wagers:
+                w = wagers[0]
+                print(f"📋 Readback: Risk ${w.get('risk', '')} | Win ${w.get('toWin', '')} | {w.get('outcome', '')}")
+        else:
+            alt_path = f"/v1/wagers/{ticket_id}/readback"
+            alt_resp = session.api.get(alt_path, timeout=10)
+            if alt_resp.status_code == 200:
+                readback_data = alt_resp.json()
+                wagers = readback_data.get("wagers", [])
+                if wagers:
+                    w = wagers[0]
+                    print(f"📋 Readback: Risk ${w.get('risk', '')} | Win ${w.get('toWin', '')} | {w.get('outcome', '')}")
+    except Exception:
+        pass
+    return readback_data
+
+
+def _handle_max_wager_retry(game, bet_to_place, max_wager, send_path,
+                            actual_handicap, actual_odds, bet_type, team,
+                            expected_vs_actual, compile_response,
+                            start_time, is_aggregator_bet, attempt, session,
+                            retries_attempted=None):
+    """
+    Retry the send with reduced amount when max wager limit is hit.
+    Returns result dict on success, None if retry also failed.
+    """
+    original_amount = bet_to_place.get("amount", 0)
+    print(f"⚠️ Max wager limit hit: ${original_amount} > ${max_wager}. Retrying with ${max_wager}...")
+
+    retry_bet = dict(bet_to_place, amount=max_wager)
+    retry_send_payload = build_send_payload(game, retry_bet, actual_handicap, actual_odds, bet_type, team)
+
+    retry_start = time.time()
+    with lock:
+        retry_resp = wager_post(send_path, payload=retry_send_payload, timeout=15)
+        retry_raw = retry_resp.text
+
+    if retry_resp.status_code in (401, 403):
+        print(f"❌ Max wager retry auth failed ({retry_resp.status_code})")
+        return None
+
+    if not retry_raw.strip() or retry_raw.strip()[0] not in ('{', '['):
+        print("❌ Max wager retry got non-JSON response")
+        return None
+
+    retry_response = json.loads(retry_raw)
+    retry_ticket = retry_response.get("ticketId")
+    retry_error = retry_response.get("msg")
+
+    if not retry_ticket or retry_error:
+        print(f"❌ Max wager retry also failed: {retry_error}")
+        return None
+
+    retry_time = time.time() - start_time if start_time else None
+
+    # Readback for retry
+    readback = _do_readback(retry_ticket, session)
+    retry_response["_readback"] = readback
+
+    # Send notification
+    visitor, home = get_team_names(game)
+    match_id = game.get("id", "unknown")
+    odds_str = _fmt_odds(bet_to_place.get("odds"))
+    handicap_val = bet_to_place.get("handicap", "")
+    bet_type_str = bet_to_place.get("type", "").upper()
+    team_str = bet_to_place.get("team", "")
+
+    if bet_type_str == "MONEYLINE":
+        bet_info_str = f"{team_str} {odds_str} ${original_amount}"
+    else:
+        bet_info_str = f"{team_str} {handicap_val} {odds_str} ${original_amount}"
+
+    first_time = time.time() - start_time - (time.time() - retry_start) if start_time else None
+
+    msg = f"⚠️ <b>Bet made lower limit (L23)</b>\n"
+    msg += f"Match ID: {match_id}\n"
+    msg += f"Game: {visitor} @ {home}\n"
+    msg += f"Bet Type: {bet_type_str}\n"
+    msg += f"Bet: {bet_info_str}\n"
+    if first_time is not None:
+        msg += f"⏱️ Time: {first_time:.2f}s\n"
+    if expected_vs_actual:
+        msg += (
+            f"📊 Old Hcap: {expected_vs_actual.get('expected_handicap')} | "
+            f"Old Odds: {_fmt_odds(expected_vs_actual.get('expected_odds'))} | "
+            f"New Hcap: {expected_vs_actual.get('actual_handicap')} | "
+            f"New Odds: {_fmt_odds(expected_vs_actual.get('actual_odds'))}\n"
+        )
+    msg += f"max wager limit is {int(max_wager)} place the bet with {int(max_wager)}\n"
+    msg += f"🎫 Ticket: {retry_ticket}\n"
+
+    rb_wagers = readback.get("wagers", [])
+    if rb_wagers:
+        msg += f"💰 Risk: ${rb_wagers[0].get('risk', '')} | Win: ${rb_wagers[0].get('toWin', '')}\n"
+    if retry_time is not None:
+        msg += f"⏱️ Time: {retry_time:.2f}s\n"
+
+    if retries_attempted is not None:
+        msg += f"🔁 Retried {retries_attempted}x"
+
+    send_telegram_message(msg)
+
+    print(f"✅ Max wager retry succeeded! Ticket: {retry_ticket} (amount: ${max_wager})")
+    return {
+        "success": True,
+        "attempts": attempt,
+        "ticket_id": str(retry_ticket),
+        "ticket_number": str(retry_ticket),
+        "compile_response": compile_response,
+        "send_response": retry_response,
+        "readback": readback,
+        "save_response": retry_response,
+        "max_wager_retry": True,
+        "original_amount": original_amount,
+        "retried_amount": max_wager,
+    }

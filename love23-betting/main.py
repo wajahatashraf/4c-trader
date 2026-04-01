@@ -1,0 +1,221 @@
+# main.py
+# ─────────────────────────────────────────────────────────────
+# Flask app — thin layer with endpoints only
+# ─────────────────────────────────────────────────────────────
+
+import time
+
+from flask import Flask, request, jsonify
+
+import session
+from bet_placer import place_bet
+from game_matcher import match_game_with_retry, fetch_live_games
+from monitors import (
+    start_health_check,
+    start_ram_monitor,
+    health_check_running,
+    last_health_check_time,
+    last_health_check_status,
+)
+from odds import format_odds
+from session import create_api_client
+from telegram import send_failed_bet_message, send_no_game_notification, route_notification
+from config import HEALTH_CHECK_INTERVAL
+
+app = Flask(__name__)
+
+
+# ═══════════════════════════════════════════════════════════════
+#  PLACE BET ENDPOINT
+# ═══════════════════════════════════════════════════════════════
+
+@app.route("/api/place-bet-payload", methods=["POST"])
+def api_place_bet():
+    start_time = time.time()
+
+    payload = request.json
+    if not payload:
+        return jsonify({"error": "No payload provided"}), 400
+
+    # ── Idempotency check ──
+    tx_id = payload.get("tx_id")
+    if tx_id is not None and tx_id in session.already_processed_txids:
+        print(f"⚠️ Duplicate tx_id rejected: {tx_id}")
+        return jsonify({"success": False, "message": f"tx_id {tx_id} already processed"}), 200
+
+    session.bet_in_progress = True
+    try:
+        game, mismatch, attempts_made = match_game_with_retry(payload)
+
+        if not game:
+            time_taken = time.time() - start_time
+            return _handle_no_game(payload, mismatch, time_taken, attempts_made)
+
+        is_aggregator = payload.get("is_aggregator_bet", False)
+        result = place_bet(game, payload["bet_to_place"], start_time=start_time,
+                           is_aggregator_bet=is_aggregator, retries_attempted=attempts_made)
+        time_taken = time.time() - start_time
+
+        # Record successful tx_id
+        if tx_id is not None and result.get("success") is True:
+            session.already_processed_txids.insert(0, tx_id)
+            session.already_processed_txids[:] = session.already_processed_txids[:250]
+            print(f"✅ tx_id {tx_id} recorded")
+
+        # Check if odds changed
+        odds_different = False
+        new_odds = None
+        bet_to_place_info = payload.get("bet_to_place", {})
+        expected_odds = bet_to_place_info.get("odds") or bet_to_place_info.get("oddds")
+        if expected_odds is not None and result.get("success"):
+            send_resp = result.get("send_response", {})
+            bets = send_resp.get("bets", [])
+            if bets:
+                bet_id_str = bets[0].get("id", "")
+                parts = bet_id_str.split("_")
+                if len(parts) >= 4:
+                    try:
+                        actual_placed = int(parts[3])
+                        if actual_placed != int(expected_odds):
+                            odds_different = True
+                            new_odds = actual_placed
+                    except ValueError:
+                        pass
+
+        return jsonify({
+            "is_game_matched": True,
+            "bet_result": result,
+            "oddsDifferent": odds_different,
+            "newOdds": new_odds,
+            "time_taken": round(time_taken, 2),
+        })
+    finally:
+        session.bet_in_progress = False
+
+
+def _handle_no_game(payload, mismatch, time_taken, retries_attempted=None):
+    """Handle no matching game after retries."""
+    match_id_val = payload.get("match_id")
+    bet_to_place_info = payload.get("bet_to_place", {})
+
+    is_odds_mismatch = mismatch and any(
+        m.get("match_id") == match_id_val and "expected_odds" in m
+        for m in mismatch
+    )
+
+    if is_odds_mismatch:
+        m = next(m for m in mismatch if m.get("match_id") == match_id_val)
+        teams = m.get("teams", [])
+        matchup = " @ ".join(str(t) for t in teams) if teams else payload.get("team_names", "Unknown Teams")
+        exp_odds = format_odds(m.get("expected_odds", ""))
+        act_odds = format_odds(m.get("actual_odds", ""))
+        exp_hcap = m.get("expected_handicap", "")
+        act_hcap = m.get("actual_handicap", "")
+        bet_type_str = bet_to_place_info.get("type", "").upper()
+        team_str = bet_to_place_info.get("team", "")
+        amount = bet_to_place_info.get("amount", 0)
+        handicap = bet_to_place_info.get("handicap", "")
+        odds_str = format_odds(bet_to_place_info.get("odds") or bet_to_place_info.get("oddds", ""))
+
+        if bet_type_str == "MONEYLINE":
+            bet_info = f"{team_str} {odds_str} ${amount}"
+        else:
+            bet_info = f"{team_str} {handicap} {odds_str} ${amount}"
+
+        if not payload.get("is_aggregator_bet", False):
+            msg = (
+                f"❌ <b>BET FAILED - MISMATCH (L23)</b>\n"
+                f"Match ID: {match_id_val}\n"
+                f"Game: {matchup}\n"
+                f"Bet Type: {bet_type_str}\n"
+                f"Bet: {bet_info}\n"
+                f"⏱️ Time: {time_taken:.2f}s\n"
+                f"\n📊 <b>Mismatch:</b>\n"
+                f"Old Handicap: {exp_hcap} | Old Odds: {exp_odds} | "
+                f"New Handicap: {act_hcap} | New Odds: {act_odds}"
+            )
+            if retries_attempted is not None:
+                msg += f"\n🔁 Retried {retries_attempted}x"
+            route_notification(msg, amount)
+
+        return jsonify({
+            "is_game_matched": True,
+            "success": False,
+            "message": "Odds worsened - bet not placed",
+            "mismatch": mismatch[:3],
+            "oddsDifferent": True,
+            "newOdds": int(m.get("actual_odds")) if m.get("actual_odds") is not None else None,
+            "time_taken": round(time_taken, 2),
+        }), 200
+    else:
+        send_no_game_notification(payload, mismatch, time_taken=time_taken, retries_attempted=retries_attempted)
+        return jsonify({
+            "is_game_matched": False,
+            "success": False,
+            "message": "No matching game found after retries",
+            "mismatch": mismatch[:3] if mismatch else [],
+            "oddsDifferent": False,
+            "newOdds": None,
+            "time_taken": round(time_taken, 2),
+        }), 404
+
+
+# ═══════════════════════════════════════════════════════════════
+#  OTHER ENDPOINTS
+# ═══════════════════════════════════════════════════════════════
+
+@app.route("/api/live-games", methods=["GET"])
+def api_live_games():
+    try:
+        sport_name = request.args.get("sport", "").upper() or None
+        live_games = fetch_live_games(sport=sport_name)
+        return jsonify({
+            "count": len(live_games),
+            "games": [
+                {
+                    "gameId": g_id,
+                    "visitor": g.get("vtm", ""),
+                    "home": g.get("htm", ""),
+                    "rotation": g.get("rot"),
+                    "total": g.get("ou"),
+                }
+                for g_id, g in live_games.items()
+            ],
+        })
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+
+@app.route("/api/health-status", methods=["GET"])
+def api_health_status():
+    return jsonify({
+        "health_check_running": health_check_running,
+        "last_check_time": last_health_check_time,
+        "last_check_status": last_health_check_status,
+        "check_interval_seconds": HEALTH_CHECK_INTERVAL,
+        "session_alive": session.api is not None and session.api.is_authenticated(),
+        "token_exists": session.api is not None and session.api.access_token is not None,
+    })
+
+
+@app.route("/", methods=["GET"])
+def home():
+    return jsonify({
+        "status": "ok",
+        "message": "Love23 Betting Server ✅",
+        "token_exists": session.api is not None and session.api.access_token is not None,
+        "health_check_running": health_check_running,
+        "health_check_interval": f"{HEALTH_CHECK_INTERVAL}s",
+    })
+
+
+# ═══════════════════════════════════════════════════════════════
+#  START
+# ═══════════════════════════════════════════════════════════════
+
+if __name__ == "__main__":
+    print("🚀 Starting Love23 betting server")
+    create_api_client()
+    start_health_check()
+    start_ram_monitor()
+    app.run(host="0.0.0.0", port=5013)

@@ -1,0 +1,185 @@
+version: '3.8'
+services:
+
+  # -------------------------------------------------------
+  #  BETWAR BETTING  (port 5010)
+  # -------------------------------------------------------
+  betwar-betting-dev:
+    build:
+      context: ./betwar-betting
+      dockerfile: Dockerfile
+    container_name: betwar-betting-server-dev
+    ports:
+      - "5010:5010"
+    environment:
+      - BET_MODE=DEV
+      - DEV_USERNAME=PIR811
+      - DEV_PASSWORD=zzpp99
+      - TELEGRAM_BOT_TOKEN=8558614844:AAE40HrWbswm3FzxBoQ6kQPaFrv9HmGq07M
+      - TELEGRAM_CHAT_ID=-5297277896
+    restart: unless-stopped
+    networks:
+      - betting-network
+
+  betwar-betting-prod:
+    build:
+      context: ./betwar-betting
+      dockerfile: Dockerfile
+    container_name: betwar-betting-server-prod
+    ports:
+      - "5010:5010"
+    environment:
+      - BET_MODE=PROD
+      - PROD_USERNAME=bgm101
+      - PROD_PASSWORD=123
+      - TELEGRAM_BOT_TOKEN=8558614844:AAE40HrWbswm3FzxBoQ6kQPaFrv9HmGq07M
+      - TELEGRAM_CHAT_ID=-4855794043
+    restart: unless-stopped
+    networks:
+      - betting-network
+    profiles:
+      - prod
+
+  # -------------------------------------------------------
+  #  BETWAR SCRAPER  (no port)
+  # -------------------------------------------------------
+  betwar-scraper-dev:
+    build:
+      context: ./betwar-scraper
+      dockerfile: Dockerfile
+    container_name: betwar-scraper-bot-dev
+    environment:
+      - BET_MODE=DEV
+      - DEV_USERNAME=PIR811
+      - DEV_PASSWORD=zzpp99
+    restart: unless-stopped
+    networks:
+      - betting-network
+
+  betwar-scraper-prod:
+    build:
+      context: ./betwar-scraper
+      dockerfile: Dockerfile
+    container_name: betwar-scraper-bot-prod
+    environment:
+      - BET_MODE=PROD
+      - PROD_USERNAME=bgm101
+      - PROD_PASSWORD=123
+    restart: unless-stopped
+    networks:
+      - betting-network
+    profiles:
+      - prod
+
+  # -------------------------------------------------------
+  #  PARADISE BETTING  (port 5011)
+  # -------------------------------------------------------
+  paradise-betting-dev:
+    build:
+      context: ./paradise-betting
+      dockerfile: Dockerfile
+    container_name: paradise-betting-server-dev
+    ports:
+      - "5013:5013"
+    environment:
+      - BET_MODE=DEV
+      - DEV_USERNAME=PW909
+      - DEV_PASSWORD=Test
+      - TELEGRAM_BOT_TOKEN=8558614844:AAE40HrWbswm3FzxBoQ6kQPaFrv9HmGq07M
+      - TELEGRAM_CHAT_ID=-5256864361
+    restart: unless-stopped
+    networks:
+      - betting-network
+
+  paradise-betting-prod:
+    build:
+      context: ./paradise-betting
+      dockerfile: Dockerfile
+    container_name: paradise-betting-server-prod
+    ports:
+      - "5013:5013"
+    environment:
+      - BET_MODE=PROD
+      - PROD_USERNAME=pw880
+      - PROD_PASSWORD={rYm128t
+      - TELEGRAM_BOT_TOKEN=8558614844:AAE40HrWbswm3FzxBoQ6kQPaFrv9HmGq07M
+      - TELEGRAM_CHAT_ID=-4945911662
+    restart: unless-stopped
+    networks:
+      - betting-network
+    profiles:
+      - prod
+
+  # -------------------------------------------------------
+  #  LOVE23 BETTING  (port 5012)
+  # -------------------------------------------------------
+  love23-betting-dev:
+    build:
+      context: ./love23-betting
+      dockerfile: Dockerfile
+    container_name: love23-betting-server-dev
+    ports:
+      - "5013:5013"
+    environment:
+      - BET_MODE=DEV
+      - DEV_USERNAME=maye
+      - DEV_PASSWORD=123
+      - TELEGRAM_BOT_TOKEN=8558614844:AAE40HrWbswm3FzxBoQ6kQPaFrv9HmGq07M
+      - TELEGRAM_CHAT_ID=-5256864361
+    restart: unless-stopped
+    networks:
+      - betting-network
+
+  love23-betting-prod:
+    build:
+      context: ./love23-betting
+      dockerfile: Dockerfile
+    container_name: love23-betting-server-prod
+    ports:
+      - "5013:5013"
+    environment:
+      - BET_MODE=PROD
+      - PROD_USERNAME=db5999
+      - PROD_PASSWORD=paigow
+      - TELEGRAM_BOT_TOKEN=8558614844:AAE40HrWbswm3FzxBoQ6kQPaFrv9HmGq07M
+      - TELEGRAM_CHAT_ID=-4648079496
+    restart: unless-stopped
+    networks:
+      - betting-network
+    profiles:
+      - prod
+
+  # -------------------------------------------------------
+  #  LOVE23 SCRAPER  (no port)
+  # -------------------------------------------------------
+  love23-scraper-dev:
+    build:
+      context: ./love23-scraper
+      dockerfile: Dockerfile
+    container_name: love23-scraper-bot-dev
+    environment:
+      - BET_MODE=DEV
+      - DEV_USERNAME=test001
+      - DEV_PASSWORD=77889900
+    restart: unless-stopped
+    networks:
+      - betting-network
+
+  love23-scraper-prod:
+    build:
+      context: ./love23-scraper
+      dockerfile: Dockerfile
+    container_name: love23-scraper-bot-prod
+    environment:
+      - BET_MODE=PROD
+      - PROD_USERNAME=test001
+      - PROD_PASSWORD=77889900
+    restart: unless-stopped
+    networks:
+      - betting-network
+    profiles:
+      - prod
+
+networks:
+  betting-network:
+    driver: bridge

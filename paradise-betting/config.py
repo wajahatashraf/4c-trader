@@ -1,0 +1,82 @@
+# config.py
+# ─────────────────────────────────────────────────────────────
+# All constants, sport IDs, API URLs, environment configuration
+# ─────────────────────────────────────────────────────────────
+
+import json
+import os
+
+# ── Mode ──
+MODE = os.getenv("BET_MODE", "DEV").upper()
+print(MODE)
+
+# ── Credentials per mode ──
+if MODE == "PROD":
+    LOGIN_URL = "https://paradisewager.com/"
+    MAIN_URL = "https://paradisewager.com/"
+    USERNAME = "pw880"
+    PASSWORD = "{rYm128t"
+    TELEGRAM_CHAT_ID = "-4945911662"
+    print("🔴 RUNNING IN PRODUCTION MODE - REAL MONEY BETS (ParadiseWager)")
+else:
+    LOGIN_URL = "https://paradisewager.com/"
+    MAIN_URL = "https://paradisewager.com/"
+    USERNAME = "PW909"
+    PASSWORD = "Test"
+    TELEGRAM_CHAT_ID = "-5256864361"
+    print("🟡 RUNNING IN DEVELOPMENT MODE - TEST BETS ONLY (ParadiseWager)")
+
+# ── Telegram ──
+TELEGRAM_BOT_TOKEN = os.getenv(
+    "TELEGRAM_BOT_TOKEN",
+    "8558614844:AAE40HrWbswm3FzxBoQ6kQPaFrv9HmGq07M",
+)
+FAILED_BET_CHAT_ID = "-5058177587"
+
+# ── ParadiseWager API URLs ──
+ADD_BET_URL = "/player-api/api/wager/AddBet/"
+SCHEDULES_URL = "/player-api/api/wager/schedules/S/0"
+SAVE_BET_URL = "/player-api/api/wager/SaveBet/"
+CONFIRM_BET_URL = "/player-api/api/wager/confirmBet/"
+
+# ── Sport IDs ──
+SPORT_IDS = {
+    "NBA": 25,
+    "NCAA": 41,
+    "NCAAMM": 39,
+    "NCAAA": 368,
+    "NCAANIT": 372,
+    "NHL": 339,
+    "BOXINGS": 171,
+    "BOXINGFN": 170,
+    "MLBS1": 1,
+    "MLBS": 3,
+    "MLBTF": 13,
+    "MLBSLPF": 8,
+    "MLBL": 15,
+    "MLBF": [12, 11],
+    "ATP": "178",
+    "WTA": "181",
+    "1H-NBA": {"IdSport": 25, "Period": 1},
+    "F5-MLB": {"IdSport": 1, "Period": 1},
+}
+
+SPORT_ALIASES = {
+    "NCAAB": ["NCAA", "NCAAA", "NCAAMM", "NCAANIT"],
+    "BOXING": ["BOXINGS", "BOXINGFN"],
+    "MLB": ["MLBS1","MLBS", "MLBTF", "MLBSLPF", "MLBL", "MLBF"],
+}
+
+# Environment overrides for sport IDs
+try:
+    _sport_ids_override = os.environ.get("SPORT_IDS_PW")
+    if _sport_ids_override:
+        SPORT_IDS.update(json.loads(_sport_ids_override))
+        print(f"📋 Sport IDs overridden: {SPORT_IDS}")
+except Exception:
+    pass
+
+# ── Background monitor settings ──
+HEALTH_CHECK_INTERVAL = 30   # seconds
+RAM_CHECK_INTERVAL = 1200    # 20 minutes
+RAM_CRITICAL = 85            # restart at this %
