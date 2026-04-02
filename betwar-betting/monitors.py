@@ -159,7 +159,7 @@ def ram_monitor_loop():
 
                 try:
                     send_telegram_message(
-                        f"🔴 <b>RAM Critical — Auto Restart</b>\n"
+                        f"🔴 <b>RAM Critical — Auto Restart </b>\n"
                         f"RAM: <b>{used_pct:.1f}%</b> ({used_mb} MB / {total_mb} MB)\n"
                         f"Server is restarting now. Will be back in ~30s."
                     )

@@ -207,7 +207,7 @@ def place_bet(game, bet_to_place, attempt=1, max_attempts=3,
             if not is_aggregator_bet:
                 from telegram import _format_bet_description
                 bet_type_str, bet_info, matchup, match_id = _format_bet_description(game, bet_to_place)
-                message = f"❌ <b>BET FAILED - MISMATCH</b>\n"
+                message = f"❌ <b>BET FAILED - MISMATCH (Betwar)</b>\n"
                 message += f"Match ID: {match_id}\n"
                 message += f"Game: {matchup}\n"
                 message += f"Bet Type: {bet_type_str}\n"

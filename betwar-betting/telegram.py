@@ -129,7 +129,7 @@ def send_bet_success_notification(game, bet_to_place, response_data,
     bet_type, bet_info, matchup, match_id = _format_bet_description(game, bet_to_place)
 
     aggregator_tag = "🔆" if is_aggregator_bet else ""
-    msg = f"🎯 <b>{aggregator_tag}BET PLACED</b>\n"
+    msg = f"🎯 <b>{aggregator_tag}BET PLACED (Betwar)</b>\n"
     msg += f"Match ID: {match_id}\n"
     msg += f"Game: {matchup}\n"
     msg += f"Bet Type: {bet_type}\n"
@@ -175,7 +175,7 @@ def send_bet_failure_notification(game, bet_to_place, error_details,
     bet_type, bet_info, matchup, match_id = _format_bet_description(game, bet_to_place)
     amount = bet_to_place.get("amount", 0)
 
-    msg = "❌ <b>BET FAILED - MISMATCH</b>\n"
+    msg = "❌ <b>BET FAILED - MISMATCH (Betwar)</b>\n"
     msg += f"Match ID: {match_id}\n"
     msg += f"Game: {matchup}\n"
     msg += f"Bet Type: {bet_type}\n"
@@ -231,7 +231,7 @@ def send_no_game_notification(payload, mismatch_data, time_taken=None):
             if "teams" in first_match:
                 team_names = " @ ".join(first_match["teams"])
 
-    msg = f"⚠️ <b>NO MATCH FOUND</b>\n"
+    msg = f"⚠️ <b>NO MATCH FOUND (Betwar)</b>\n"
     msg += f"Match ID: {match_id}\n"
     msg += f"Game: {team_names}\n"
 

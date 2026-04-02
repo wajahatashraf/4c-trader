@@ -114,7 +114,7 @@ def _handle_no_game(payload, mismatch, time_taken):
 
         if not payload.get("is_aggregator_bet", False):
             msg = (
-                f"❌ <b>BET FAILED - MISMATCH</b>\n"
+                f"❌ <b>BET FAILED - MISMATCH (Betwar)</b>\n"
                 f"Match ID: {match_id_val}\n"
                 f"Game: {matchup}\n"
                 f"Bet Type: {bet_type_str}\n"
