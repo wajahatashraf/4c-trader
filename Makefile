@@ -1,0 +1,48 @@
+.PHONY: help \
+	deploy-betwar-betting-server deploy-betwar-scraper \
+	deploy-paradise-betting-server \
+	deploy-love23-betting-server deploy-love23-scraper \
+	deploy-all-betting deploy-all-scrapers deploy-all
+
+help:
+	@echo "Usage: make <target>"
+	@echo ""
+	@echo "Betting servers:"
+	@echo "  deploy-betwar-betting-server     Build, push, and deploy betwar betting"
+	@echo "  deploy-paradise-betting-server   Build, push, and deploy paradise betting"
+	@echo "  deploy-love23-betting-server     Build, push, and deploy love23 betting"
+	@echo ""
+	@echo "Scrapers:"
+	@echo "  deploy-betwar-scraper            Build, push, and deploy betwar scraper"
+	@echo "  deploy-love23-scraper            Build, push, and deploy love23 scraper"
+	@echo ""
+	@echo "Groups:"
+	@echo "  deploy-all-betting               Deploy all betting servers"
+	@echo "  deploy-all-scrapers              Deploy all scrapers"
+	@echo "  deploy-all                       Deploy everything"
+
+deploy-betwar-betting-server:
+	./betwar-betting/tools/manual-deployment/template.sh
+	./betwar-betting/tools/manual-deployment/deploy.sh
+
+deploy-paradise-betting-server:
+	./paradise-betting/tools/manual-deployment/template.sh
+	./paradise-betting/tools/manual-deployment/deploy.sh
+
+deploy-love23-betting-server:
+	./love23-betting/tools/manual-deployment/template.sh
+	./love23-betting/tools/manual-deployment/deploy.sh
+
+deploy-betwar-scraper:
+	./betwar-scraper/tools/manual-deployment/template.sh
+	./betwar-scraper/tools/manual-deployment/deploy.sh
+
+deploy-love23-scraper:
+	./love23-scraper/tools/manual-deployment/template.sh
+	./love23-scraper/tools/manual-deployment/deploy.sh
+
+deploy-all-betting: deploy-betwar-betting-server deploy-paradise-betting-server deploy-love23-betting-server
+
+deploy-all-scrapers: deploy-betwar-scraper deploy-love23-scraper
+
+deploy-all: deploy-all-betting deploy-all-scrapers
