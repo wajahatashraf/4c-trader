@@ -55,8 +55,8 @@ SPORT_IDS = {
     "MLBSLPF": 8,
     "MLBL": 15,
     "MLBF": [12, 11],
-    "ATP": "178",
-    "WTA": "181",
+    "ATP": "177",
+    "WTA": "179",
     "1H-NBA": {"IdSport": 25, "Period": 1},
     "F5-MLB": {"IdSport": 1, "Period": 1},
 }
