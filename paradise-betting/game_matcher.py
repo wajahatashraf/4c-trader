@@ -12,6 +12,7 @@ from odds import (
     normalize_team,
     get_team_names,
     extract_line_data,
+    get_all_lines,
     format_odds,
     odds_within_tolerance,
 )
@@ -138,7 +139,31 @@ def match_game(payload, live_games):
         except ValueError:
             pass
 
-    wager_id, actual_handicap, actual_odds = extract_line_data(game, bet_type, team)
+    wager_id, actual_handicap, actual_odds = None, None, None
+    all_lines = get_all_lines(game, bet_type, team)
+
+    for w_id, hcap, odds in all_lines:
+        hcap_ok = True if expected_handicap is None else (
+            abs(float(hcap) - float(expected_handicap)) < 0.01
+            if hcap is not None else False
+        )
+        odds_ok = (
+            int(odds) == int(expected_odds)
+            if (expected_odds is not None and odds is not None)
+            else (expected_odds is None)
+        )
+        odds_bet = False
+        if not odds_ok and expected_odds is not None and odds is not None:
+            if not is_aggregator_bet:
+                odds_bet = int(odds) >= int(expected_odds)
+
+        if hcap_ok and (odds_ok or odds_bet):
+            wager_id, actual_handicap, actual_odds = w_id, hcap, odds
+            break
+
+    # If no line matched across all options, fall back to base line for mismatch reporting
+    if wager_id is None:
+        wager_id, actual_handicap, actual_odds = extract_line_data(game, bet_type, team)
 
     handicap_match = True if expected_handicap is None else (
         abs(float(actual_handicap) - float(expected_handicap)) < 0.01

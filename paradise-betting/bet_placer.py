@@ -12,6 +12,7 @@ from game_matcher import fetch_live_games, match_game_with_retry
 from odds import (
     normalize_team,
     extract_line_data,
+    get_all_lines,
     format_odds,
     odds_within_tolerance,
     errors_contain,
@@ -54,7 +55,31 @@ def place_bet(game, bet_to_place, attempt=1, max_attempts=3,
             pass
     expected_handicap = bet_to_place.get("handicap")
 
-    wager_id, actual_handicap, actual_odds = extract_line_data(game, bet_type, team)
+    wager_id, actual_handicap, actual_odds = None, None, None
+    all_lines = get_all_lines(game, bet_type, team)
+
+    for w_id, hcap, odds in all_lines:
+        hcap_ok = True if expected_handicap is None else (
+            abs(float(hcap) - float(expected_handicap)) < 0.01
+            if hcap is not None else False
+        )
+        odds_ok = (
+            int(odds) == int(expected_odds)
+            if (expected_odds is not None and odds is not None)
+            else (expected_odds is None)
+        )
+        odds_bet = False
+        if not odds_ok and expected_odds is not None and odds is not None:
+            if not is_aggregator_bet:
+                odds_bet = int(odds) >= int(expected_odds)
+
+        if hcap_ok and (odds_ok or odds_bet):
+            wager_id, actual_handicap, actual_odds = w_id, hcap, odds
+            break
+
+    # Fallback to base line for reporting if no line matched
+    if wager_id is None:
+        wager_id, actual_handicap, actual_odds = extract_line_data(game, bet_type, team)
 
     expected_vs_actual = {
         "expected_odds": expected_odds,

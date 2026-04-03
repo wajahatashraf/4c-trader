@@ -135,6 +135,38 @@ def _pick_base_line(lines):
     return ln.get("i"), ln.get("p"), ln.get("o")
 
 
+def get_all_lines(game, bet_type, team):
+    """
+    Return ALL available lines (base + alternates) for a bet_type + team.
+    Each item is (wager_id, handicap, odds).
+    """
+    team = normalize_team(team)
+    ts = game.get("ts", [])
+    if len(ts) < 2:
+        return []
+
+    visitor = ts[0]
+    home = ts[1]
+
+    if bet_type == "spread":
+        side = visitor if team == "visitor" else home
+        raw = side.get("ls", {}).get("s", [])
+    elif bet_type == "moneyline":
+        side = visitor if team == "visitor" else home
+        raw = side.get("ls", {}).get("m", [])
+    elif bet_type == "total":
+        if team in ("over", "visitor"):
+            raw = visitor.get("ls", {}).get("t", [])
+        elif team in ("under", "home"):
+            raw = home.get("ls", {}).get("t", [])
+        else:
+            raw = []
+    else:
+        raw = []
+
+    return [(ln.get("i"), ln.get("p"), ln.get("o")) for ln in raw]
+
+
 # ═══════════════════════════════════════════════════════════════
 #  ERROR HELPERS
 # ═══════════════════════════════════════════════════════════════
