@@ -194,3 +194,23 @@ def extract_min_wager(errors):
         if match:
             return float(match.group(1))
     return None
+
+
+def extract_max_wager_limit(errors):
+    """
+    Return max wager limit if 'Exceeds your account setting limit' error found.
+    Parses: 'Exceeds your account setting limit of 3,000. You have 0 remaining...'
+    Returns the limit amount (e.g. 3000.0) or None.
+    """
+    for err in errors:
+        if isinstance(err, dict):
+            text = err.get("Description", "") or err.get("description", "") or str(err)
+        else:
+            text = str(err)
+        match = re.search(
+            r"exceeds your account setting limit of \$?\s*([\d,]+(?:\.\d+)?)",
+            text, re.IGNORECASE
+        )
+        if match:
+            return float(match.group(1).replace(",", ""))
+    return None

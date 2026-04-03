@@ -217,6 +217,51 @@ def send_amount_adjusted_notification(game, original_amount, retry_amount):
     send_telegram_message(msg)
 
 
+def send_bet_lower_limit_notification(game, bet_to_place, save_response,
+                                      original_amount, placed_amount, max_limit,
+                                      expected_vs_actual=None, time_taken=None,
+                                      retries_attempted=None):
+    """Send notification when bet was placed at a lower amount due to account limit."""
+    visitor, home = _get_team_names(game)
+    bet_type = bet_to_place.get("type", "").upper()
+    team = bet_to_place.get("team", "")
+    odds = _fmt_odds(bet_to_place.get("odds"))
+    handicap = bet_to_place.get("handicap", "")
+    match_id = game.get("gn", "unknown")
+
+    msg = f"⚠️ <b>Bet made lower limit (PW)</b>\n"
+    msg += f"Match ID: {match_id}\n"
+    msg += f"Game: {visitor} @ {home}\n"
+    msg += f"Bet Type: {bet_type}\n"
+    msg += f"Bet: {team} {handicap} {odds} <s>${original_amount}</s>\n"
+
+    if expected_vs_actual:
+        msg += (
+            f"📊 Old Hcap: {expected_vs_actual.get('expected_handicap')} | "
+            f"Old Odds: {_fmt_odds(expected_vs_actual.get('expected_odds'))} | "
+            f"New Hcap: {expected_vs_actual.get('actual_handicap')} | "
+            f"New Odds: {_fmt_odds(expected_vs_actual.get('actual_odds'))}\n"
+        )
+
+    msg += f"max wager limit is {int(max_limit)} place the bet with {int(placed_amount)}\n"
+
+    ticket = save_response.get("TicketNumber")
+    if ticket:
+        msg += f"🎫 Ticket: {ticket}\n"
+
+    bets = save_response.get("Bets", [])
+    if bets:
+        msg += f"💰 Risk: ${bets[0].get('Risk', '')} | Win: ${bets[0].get('Win', '')}\n"
+
+    if time_taken is not None:
+        msg += f"⏱️ Time: {time_taken:.2f}s\n"
+
+    if retries_attempted is not None:
+        msg += f"🔁 Retried {retries_attempted}x"
+
+    send_telegram_message(msg)
+
+
 def _extract_mismatch_reason(mismatch_data):
     """Pull the actual API reason from mismatch data."""
     if not mismatch_data:

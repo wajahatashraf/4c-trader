@@ -9,22 +9,9 @@ import time
 from browser import timed_call_api
 from config import ADD_BET_URL, SAVE_BET_URL, CONFIRM_BET_URL
 from game_matcher import fetch_live_games, match_game_with_retry
-from odds import (
-    normalize_team,
-    extract_line_data,
-    get_all_lines,
-    format_odds,
-    odds_within_tolerance,
-    errors_contain,
-    extract_min_wager,
-)
+from odds import *
 from session import lock, relogin
-from telegram import (
-    send_telegram_message,
-    send_bet_success_notification,
-    send_bet_failure_notification,
-    send_amount_adjusted_notification,
-)
+from telegram import *
 
 
 # ═══════════════════════════════════════════════════════════════
@@ -32,7 +19,8 @@ from telegram import (
 # ═══════════════════════════════════════════════════════════════
 
 def place_bet(game, bet_to_place, attempt=1, max_attempts=3,
-              start_time=None, is_aggregator_bet=False, retries_attempted=None):
+              start_time=None, is_aggregator_bet=False, retries_attempted=None,
+              suppress_notifications=False):
     """
     Place a bet on ParadiseWager:
       1. POST AddBet   → register wager in the slip
@@ -162,6 +150,15 @@ def place_bet(game, bet_to_place, attempt=1, max_attempts=3,
                 add_err_msg = "; ".join(str(e) for e in all_add_errors)
                 print(f"❌ AddBet errors: {add_err_msg}")
 
+                # "Exceeds your account setting limit" → retry with limit, then 50%, then 50%
+                if errors_contain(all_add_errors, "exceeds your account setting limit"):
+                    result = _handle_max_wager_limit_retry(
+                        all_add_errors, game, bet_to_place, expected_vs_actual,
+                        start_time, is_aggregator_bet, retries_attempted=retries_attempted
+                    )
+                    if result is not None:
+                        return result
+
                 # "Game is not available" or "Hitting game too fast" → rematch + retry (up to 5)
                 _max_fetch_retries = 5
                 if (errors_contain(all_add_errors, "game is not available") or
@@ -252,6 +249,15 @@ def place_bet(game, bet_to_place, attempt=1, max_attempts=3,
             if result is not None:
                 return result
 
+        # ── Top-level exceeds account setting limit error ──
+        if top_desc and "exceeds your account setting limit" in top_desc.lower():
+            result = _handle_max_wager_limit_retry(
+                [save_response], game, bet_to_place, expected_vs_actual,
+                start_time, is_aggregator_bet, retries_attempted=retries_attempted
+            )
+            if result is not None:
+                return result
+
         # ── Check SaveBet errors ──
         bets = save_response.get("Bets", [])
         if bets:
@@ -271,6 +277,15 @@ def place_bet(game, bet_to_place, attempt=1, max_attempts=3,
                                                  retries_attempted=retries_attempted)
                 if result is not None:
                     return result
+
+                # Max wager limit retry
+                if errors_contain(all_errors, "exceeds your account setting limit"):
+                    result = _handle_max_wager_limit_retry(
+                        all_errors, game, bet_to_place, expected_vs_actual,
+                        start_time, is_aggregator_bet, retries_attempted=retries_attempted
+                    )
+                    if result is not None:
+                        return result
 
                 # "Hitting game too fast" or "Game is not available" → full rematch + retry, max 5 tries
                 _max_fetch_retries = 5
@@ -361,12 +376,13 @@ def place_bet(game, bet_to_place, attempt=1, max_attempts=3,
             "confirm_response": confirm_response,
         }
         time_taken = time.time() - start_time if start_time else None
-        send_bet_success_notification(
-            game, bet_to_place, save_response,
-            expected_vs_actual if odds_changed else None,
-            time_taken, is_aggregator_bet=is_aggregator_bet,
-            retries_attempted=retries_attempted,
-        )
+        if not suppress_notifications:
+            send_bet_success_notification(
+                game, bet_to_place, save_response,
+                expected_vs_actual if odds_changed else None,
+                time_taken, is_aggregator_bet=is_aggregator_bet,
+                retries_attempted=retries_attempted,
+            )
         return result
 
     except Exception as e:
@@ -401,15 +417,17 @@ def _are_odds_acceptable(expected, actual, is_aggregator):
 
 
 def _fail(game, bet_to_place, error_msg, expected_vs_actual=None,
-          start_time=None, is_aggregator_bet=False, response=None, retries_attempted=None):
+          start_time=None, is_aggregator_bet=False, response=None, retries_attempted=None,
+          suppress_notifications=False):
     """Build a failure result and send notification."""
     error_result = {"success": False, "error": error_msg}
     if response:
         error_result["response"] = response
     time_taken = time.time() - start_time if start_time else None
-    send_bet_failure_notification(game, bet_to_place, error_result, expected_vs_actual,
-                                  time_taken=time_taken, is_aggregator_bet=is_aggregator_bet,
-                                  retries_attempted=retries_attempted)
+    if not suppress_notifications:
+        send_bet_failure_notification(game, bet_to_place, error_result, expected_vs_actual,
+                                      time_taken=time_taken, is_aggregator_bet=is_aggregator_bet,
+                                      retries_attempted=retries_attempted)
     return error_result
 
 
@@ -458,6 +476,65 @@ def _handle_min_wager_retry(errors, game, bet_to_place, attempt,
         send_amount_adjusted_notification(game, original, min_wager)
 
     return result
+
+
+def _handle_max_wager_limit_retry(errors, game, bet_to_place, expected_vs_actual,
+                                   start_time, is_aggregator_bet, retries_attempted=None):
+    """
+    Handle 'Exceeds your account setting limit of X' error.
+    Retry sequence: limit amount → 50% of limit → 25% of limit → fail.
+    Returns result or None if not applicable.
+    """
+    max_limit = extract_max_wager_limit(errors)
+    if max_limit is None:
+        return None
+
+    original_amount = bet_to_place.get("amount", 0)
+    print(f"🚫 Account limit is ${max_limit:,.0f}, bet was ${original_amount:,.0f}")
+
+    # Build retry amounts: limit, 50% of limit, 25% of limit
+    retry_amounts = [max_limit, max_limit * 0.5, max_limit * 0.25]
+
+    for i, retry_amount in enumerate(retry_amounts):
+        retry_amount = round(retry_amount, 2)
+        if retry_amount <= 0:
+            continue
+
+        print(f"💡 Max limit retry {i + 1}/3: trying ${retry_amount:,.2f} (limit: ${max_limit:,.0f})")
+        adjusted = dict(bet_to_place, amount=retry_amount)
+        result = place_bet(game, adjusted, attempt=1, max_attempts=3,
+                           start_time=start_time, is_aggregator_bet=is_aggregator_bet,
+                           retries_attempted=retries_attempted,
+                           suppress_notifications=True)
+
+        if result.get("success"):
+            # Send the lower-limit notification instead of normal success
+            time_taken = time.time() - start_time if start_time else None
+            send_bet_lower_limit_notification(
+                game, bet_to_place, result.get("save_response", {}),
+                original_amount, retry_amount, max_limit,
+                expected_vs_actual=expected_vs_actual,
+                time_taken=time_taken,
+                retries_attempted=retries_attempted,
+            )
+            return result
+
+        # Check if the retry itself hit the same limit error — try next amount
+        retry_error = result.get("error", "")
+        if "exceeds your account setting limit" in retry_error.lower():
+            print(f"⚠️ ${retry_amount:,.2f} still exceeds limit — trying lower amount")
+            continue
+        else:
+            # Different error — stop retrying
+            print(f"❌ Max limit retry failed with different error: {retry_error[:150]}")
+            return result
+
+    # All retry amounts failed
+    print(f"❌ All max-limit retries failed (tried ${max_limit}, ${max_limit*0.5}, ${max_limit*0.25})")
+    return _fail(game, bet_to_place,
+                 f"Exceeds account limit of ${max_limit:,.0f} — all reduced amounts failed",
+                 expected_vs_actual, start_time, is_aggregator_bet,
+                 retries_attempted=retries_attempted)
 
 
 
