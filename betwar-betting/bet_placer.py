@@ -11,7 +11,7 @@ from browser import timed_call_api
 from config import WAGER_URL, PASSWORD
 from game_matcher import fetch_live_games
 from odds import format_odds, odds_within_tolerance, extract_line_data
-from session import lock, relogin
+from session import lock, relogin, get_driver_generation
 from telegram import (
     send_telegram_message,
     send_failed_bet_message,
@@ -110,6 +110,11 @@ def place_bet(game, bet_to_place, attempt=1, max_attempts=3,
     print(f"🔑 Token being sent: {repr(session.current_token[:30]) if session.current_token else 'None'}...")
     print(f"📦 Full processWagerInfo: {json.dumps(wager_payload)[:300]}")
 
+    # ── Capture driver generation BEFORE the API call ──
+    # If the call fails and we need to relogin, we pass this generation
+    # so that only ONE thread actually relogins — others just wait.
+    gen_before_call = get_driver_generation()
+
     try:
         with lock:
             _, raw_response, _ = timed_call_api(
@@ -120,7 +125,7 @@ def place_bet(game, bet_to_place, attempt=1, max_attempts=3,
         print(f"❌ Wager API call failed: {err}")
         if attempt < max_attempts and ("AUTH_EXPIRED" in err or "SERVER_500" in err):
             return _relogin_and_retry(game, bet_to_place, sport_name, attempt, max_attempts,
-                                      start_time, is_aggregator_bet)
+                                      start_time, is_aggregator_bet, gen_before_call)
         return _fail(game, bet_to_place, f"Wager API error: {err}",
                      expected_vs_actual, start_time, is_aggregator_bet)
 
@@ -200,7 +205,7 @@ def place_bet(game, bet_to_place, attempt=1, max_attempts=3,
 
             if attempt < max_attempts:
                 return _relogin_and_retry(game, bet_to_place, sport_name, attempt, max_attempts,
-                                          start_time, is_aggregator_bet)
+                                          start_time, is_aggregator_bet, gen_before_call)
 
             # After max attempts, send special token expire notification
             time_taken = time.time() - start_time if start_time else None
@@ -230,7 +235,7 @@ def place_bet(game, bet_to_place, attempt=1, max_attempts=3,
 
         if attempt < max_attempts:
             return _relogin_and_retry(game, bet_to_place, sport_name, attempt, max_attempts,
-                                      start_time, is_aggregator_bet)
+                                      start_time, is_aggregator_bet, gen_before_call)
 
         error_result = {"success": False, "response": parsed}
         time_taken = time.time() - start_time if start_time else None
@@ -243,7 +248,7 @@ def place_bet(game, bet_to_place, attempt=1, max_attempts=3,
 
         if attempt < max_attempts:
             return _relogin_and_retry(game, bet_to_place, sport_name, attempt, max_attempts,
-                                      start_time, is_aggregator_bet)
+                                      start_time, is_aggregator_bet, gen_before_call)
 
         error_result = {"success": False, "raw": locals().get("raw_response", ""), "error": str(e)}
         time_taken = time.time() - start_time if start_time else None
@@ -287,10 +292,10 @@ def _fail(game, bet_to_place, error_msg, expected_vs_actual=None,
 
 
 def _relogin_and_retry(game, bet_to_place, sport_name, attempt, max_attempts,
-                       start_time, is_aggregator_bet):
-    """Relogin, refresh game, retry place_bet."""
+                       start_time, is_aggregator_bet, failed_generation=None):
+    """Relogin (or wait for another thread's relogin), refresh game, retry."""
     print(f"🔄 Relogin and retry (attempt {attempt + 1}/{max_attempts})")
-    relogin()
+    relogin(failed_generation=failed_generation)
     time.sleep(1.5)
     live_games = fetch_live_games(sport=sport_name)
     refreshed_game = live_games.get(game["matchId"])

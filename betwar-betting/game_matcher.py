@@ -9,7 +9,7 @@ import time
 from browser import timed_call_api
 from config import LINES_URL, SPORT_VALUES, SPORT_ALIASES
 from odds import format_odds, odds_within_tolerance, extract_line_data
-from session import lock, relogin, create_new_driver
+from session import lock, relogin, create_new_driver, get_driver_generation
 
 
 # ═══════════════════════════════════════════════════════════════
@@ -177,6 +177,9 @@ def match_game_with_retry(payload, max_retries=3):
     for attempt in range(1, max_retries + 1):
         print(f"\n🔍 Match attempt {attempt}/{max_retries} (real-time fetch)")
 
+        # Capture generation before fetch so relogin knows if driver changed
+        gen_before = get_driver_generation()
+
         try:
             live_games = fetch_live_games(sport=sport_name)
             game, mismatches = match_game(payload, live_games)
@@ -220,13 +223,13 @@ def match_game_with_retry(payload, max_retries=3):
             err = str(e)
             if "AUTH_EXPIRED" in err or "SERVER_500" in err:
                 print(f"⚠️ Auth/Server error: {err} → relogin")
-                relogin()
+                relogin(failed_generation=gen_before)
                 time.sleep(2)
             else:
                 print(f"❌ Fetch error: {err}")
                 last_mismatch = [{"error": str(e)}]
                 if attempt < max_retries:
-                    relogin()
+                    relogin(failed_generation=gen_before)
                     time.sleep(2)
 
     if last_game:
