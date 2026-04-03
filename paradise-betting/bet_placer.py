@@ -136,6 +136,26 @@ def place_bet(game, bet_to_place, attempt=1, max_attempts=3,
                 all_add_errors = add_bet_errs + add_item_errs
                 add_err_msg = "; ".join(str(e) for e in all_add_errors)
                 print(f"❌ AddBet errors: {add_err_msg}")
+
+                # "Game is not available" or "Hitting game too fast" → rematch + retry (up to 5)
+                _max_fetch_retries = 5
+                if (errors_contain(all_add_errors, "game is not available") or
+                        errors_contain(all_add_errors, "hitting game too fast")):
+                    if attempt < _max_fetch_retries:
+                        label = "Hitting game too fast" if errors_contain(all_add_errors, "hitting game too fast") else "Game is not available"
+                        print(f"🔄 AddBet '{label}' — rematch + retry ({attempt + 1}/{_max_fetch_retries}, 0.2s wait)")
+                        time.sleep(0.2)
+                        refreshed = _refresh_and_match(game, bet_to_place, is_aggregator_bet)
+                        if not refreshed:
+                            total_retries = (retries_attempted or 0) + attempt
+                            return _fail(game, bet_to_place, f"AddBet error: {add_err_msg}", expected_vs_actual,
+                                         start_time, is_aggregator_bet, retries_attempted=total_retries)
+                        return place_bet(refreshed, bet_to_place, attempt + 1, _max_fetch_retries,
+                                         start_time, is_aggregator_bet, retries_attempted=retries_attempted)
+                    total_retries = (retries_attempted or 0) + attempt - 1
+                    return _fail(game, bet_to_place, f"AddBet error: {add_err_msg}", expected_vs_actual,
+                                 start_time, is_aggregator_bet, retries_attempted=total_retries)
+
                 return _fail(game, bet_to_place, f"AddBet error: {add_err_msg}",
                              expected_vs_actual, start_time, is_aggregator_bet,
                              retries_attempted=retries_attempted)
