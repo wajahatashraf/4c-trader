@@ -90,8 +90,8 @@ def make_options(download_folder=None, headless=True):
     opts.add_argument("--no-first-run")
     opts.add_argument("--dns-prefetch-disable")
 
-    # if headless:
-    #     opts.add_argument("--headless=new")
+    if headless:
+        opts.add_argument("--headless=new")
 
     prefs = {
         "download.default_directory": download_folder,
