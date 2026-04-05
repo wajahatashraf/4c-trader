@@ -72,29 +72,36 @@ def make_options(download_folder=None, headless=True):
     )
     opts.add_argument(f"--user-agent={user_agent}")
     opts.add_argument("--lang=en-US,en")
-    opts.add_argument("--start-maximized")
     opts.add_argument("--disable-blink-features=AutomationControlled")
     opts.add_argument("--disable-infobars")
     opts.add_argument("--no-sandbox")
     opts.add_argument("--disable-dev-shm-usage")
-    opts.add_argument("--use-fake-ui-for-media-stream")
-    opts.add_argument("--allow-file-access-from-files")
-    opts.add_argument("--autoplay-policy=no-user-gesture-required")
-    opts.add_argument("--enable-experimental-web-platform-features")
     opts.add_argument("--disable-background-timer-throttling")
     opts.add_argument("--disable-backgrounding-occluded-windows")
     opts.add_argument("--disable-renderer-backgrounding")
 
-    if headless:
-        opts.add_argument("--headless=new")
+    # ── Speed optimizations ──
+    opts.add_argument("--disable-gpu")
+    opts.add_argument("--disable-extensions")
+    opts.add_argument("--disable-default-apps")
+    opts.add_argument("--disable-popup-blocking")
+    opts.add_argument("--disable-translate")
+    opts.add_argument("--disable-sync")
+    opts.add_argument("--no-first-run")
+    opts.add_argument("--dns-prefetch-disable")
+
+    # if headless:
+    #     opts.add_argument("--headless=new")
 
     prefs = {
         "download.default_directory": download_folder,
         "download.prompt_for_download": False,
         "download.directory_upgrade": True,
-        "safebrowsing.enabled": True,
+        "safebrowsing.enabled": False,
         "profile.default_content_setting_values.automatic_downloads": 1,
         "profile.managed_default_content_settings.images": 2,
+        "profile.managed_default_content_settings.stylesheets": 2,
+        "profile.managed_default_content_settings.fonts": 2,
     }
     opts.add_experimental_option("prefs", prefs)
     opts.set_capability("goog:loggingPrefs", {"performance": "ALL"})
@@ -106,13 +113,20 @@ def make_options(download_folder=None, headless=True):
 #  LOGIN — driver stays alive forever
 # ═══════════════════════════════════════════════════════════════
 
+_cached_chrome_version = None
+
+
 def create_driver(headless=True, max_retries=10):
     """
     Creates a Chrome driver, logs in, and returns the LIVE driver.
     The driver is NEVER closed after login — it must stay open so that
     all subsequent API calls reuse the same authenticated browser session.
     """
-    chrome_version = get_chrome_major_version()
+    global _cached_chrome_version
+
+    if _cached_chrome_version is None:
+        _cached_chrome_version = get_chrome_major_version()
+    chrome_version = _cached_chrome_version
 
     for attempt in range(1, max_retries + 1):
         driver = None
@@ -120,13 +134,13 @@ def create_driver(headless=True, max_retries=10):
             print(f"🔄 Login attempt {attempt}/{max_retries}...")
             options = make_options(headless=headless)
             driver = uc.Chrome(options=options, version_main=chrome_version)
-            wait = WebDriverWait(driver, 45)
+            wait = WebDriverWait(driver, 15)
 
             print("🌐 Opening login page...")
             driver.get(LOGIN_URL)
 
             print("⏳ Waiting for Cloudflare challenge...")
-            time.sleep(1)
+            time.sleep(0.5)
 
             print("🔑 Entering credentials...")
             username_field = wait.until(EC.presence_of_element_located((By.ID, "txtAccessOfCode")))
@@ -144,25 +158,22 @@ def create_driver(headless=True, max_retries=10):
             wait.until(EC.url_contains("/Player/"))
 
             # Handle the "Continue" interstitial alert if it appears
-            # (e.g. on /Player/notifications/Comments.aspx)
             try:
-                continue_btn = WebDriverWait(driver, 5).until(
+                continue_btn = WebDriverWait(driver, 3).until(
                     EC.element_to_be_clickable((By.ID, "cmbCancel"))
                 )
                 print("📢 Interstitial alert detected — clicking Continue...")
                 continue_btn.click()
-                WebDriverWait(driver, 15).until(EC.url_contains("/Player/main.aspx"))
-                print("✅ Continue button clicked, redirected to main page.")
+                WebDriverWait(driver, 10).until(EC.url_contains("/Player/main.aspx"))
             except Exception:
-                print("ℹ️ No interstitial alert — proceeding directly.")
+                pass  # No interstitial — proceed directly
 
             print("✅ Login successful! Driver kept alive for all future API calls.")
-            return driver  # ← returned and kept open, never quit here
+            return driver
 
         except Exception as e:
             print(f"❌ Login attempt {attempt} failed: {str(e)[:100]}")
 
-            # After 3 consecutive failures, force kill the process so Docker restarts the container
             if attempt >= 3:
                 print("💀 3 consecutive login failures — force killing process for Docker restart...")
                 sys.stdout.flush()
@@ -176,9 +187,8 @@ def create_driver(headless=True, max_retries=10):
                     pass
 
             if attempt < max_retries:
-                wait_time = attempt * 10
-                print(f"⏳ Waiting {wait_time}s before retry...")
-                time.sleep(wait_time)
+                print(f"⏳ Waiting 2s before retry...")
+                time.sleep(2)
             else:
                 raise RuntimeError(f"Failed to login after {max_retries} attempts")
 

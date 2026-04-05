@@ -31,56 +31,58 @@ def api_place_bet():
     if not payload:
         return jsonify({"error": "No payload provided"}), 400
 
-    # ── Idempotency check ──
+    # ── Idempotency check (before lock — fast reject) ──
     tx_id = payload.get("tx_id")
     if tx_id is not None and tx_id in session.already_processed_txids:
         print(f"⚠️ Duplicate tx_id rejected: {tx_id}")
         return jsonify({"success": False, "message": f"tx_id {tx_id} already processed"}), 200
 
-    session.bet_in_progress = True
-    try:
-        game, mismatch = match_game_with_retry(payload)
+    # ── Serialize: only one bet processed at a time ──
+    with session.bet_lock:
+        session.bet_in_progress = True
+        try:
+            game, mismatch = match_game_with_retry(payload)
 
-        if not game:
+            if not game:
+                time_taken = time.time() - start_time
+                return _handle_no_game(payload, mismatch, time_taken)
+
+            is_aggregator = payload.get("is_aggregator_bet", False)
+            result = place_bet(game, payload["bet_to_place"], start_time=start_time,
+                               is_aggregator_bet=is_aggregator)
             time_taken = time.time() - start_time
-            return _handle_no_game(payload, mismatch, time_taken)
 
-        is_aggregator = payload.get("is_aggregator_bet", False)
-        result = place_bet(game, payload["bet_to_place"], start_time=start_time,
-                           is_aggregator_bet=is_aggregator)
-        time_taken = time.time() - start_time
+            # Record successful tx_id
+            if tx_id is not None and result.get("success") is True:
+                session.already_processed_txids.insert(0, tx_id)
+                session.already_processed_txids[:] = session.already_processed_txids[:250]
+                print(f"✅ tx_id {tx_id} recorded as processed")
 
-        # Record successful tx_id
-        if tx_id is not None and result.get("success") is True:
-            session.already_processed_txids.insert(0, tx_id)
-            session.already_processed_txids[:] = session.already_processed_txids[:250]
-            print(f"✅ tx_id {tx_id} recorded as processed")
+            # Check if odds changed
+            odds_different = False
+            new_odds = None
+            bet_to_place = payload.get("bet_to_place", {})
+            expected_odds = bet_to_place.get("odds") or bet_to_place.get("oddds")
+            if expected_odds is not None and result.get("success"):
+                save_resp = result.get("save_response", {})
+                bets = save_resp.get("Bets", [])
+                if bets:
+                    bet_items = bets[0].get("BetItems", [])
+                    if bet_items:
+                        actual_odds = bet_items[0].get("Odds")
+                        if actual_odds is not None and int(actual_odds) != int(expected_odds):
+                            odds_different = True
+                            new_odds = int(actual_odds)
 
-        # Check if odds changed
-        odds_different = False
-        new_odds = None
-        bet_to_place = payload.get("bet_to_place", {})
-        expected_odds = bet_to_place.get("odds") or bet_to_place.get("oddds")
-        if expected_odds is not None and result.get("success"):
-            save_resp = result.get("save_response", {})
-            bets = save_resp.get("Bets", [])
-            if bets:
-                bet_items = bets[0].get("BetItems", [])
-                if bet_items:
-                    actual_odds = bet_items[0].get("Odds")
-                    if actual_odds is not None and int(actual_odds) != int(expected_odds):
-                        odds_different = True
-                        new_odds = int(actual_odds)
-
-        return jsonify({
-            "is_game_matched": True,
-            "bet_result": result,
-            "oddsDifferent": odds_different,
-            "newOdds": new_odds,
-            "time_taken": round(time_taken, 2),
-        })
-    finally:
-        session.bet_in_progress = False
+            return jsonify({
+                "is_game_matched": True,
+                "bet_result": result,
+                "oddsDifferent": odds_different,
+                "newOdds": new_odds,
+                "time_taken": round(time_taken, 2),
+            })
+        finally:
+            session.bet_in_progress = False
 
 
 def _handle_no_game(payload, mismatch, time_taken):

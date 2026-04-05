@@ -18,6 +18,7 @@ driver = None
 current_token = None
 lock = threading.Lock()
 relogin_lock = threading.Lock()
+bet_lock = threading.Lock()          # serializes entire bet flow (match + place) one-by-one
 relogin_in_progress = False
 relogin_done_event = threading.Event()   # threads wait on this during relogin
 bet_in_progress = False
