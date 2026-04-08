@@ -268,6 +268,50 @@ def place_bet(game, bet_to_place, attempt=1, max_attempts=3,
                 if result is not None:
                     return result
 
+            # ── Line changed retry ──
+            # Sportsbook rejects because odds/line moved between compile and send.
+            # Refetch the game, re-check tolerance vs ORIGINAL expected odds, and retry.
+            if _is_line_changed_error(send_error) and attempt < max_attempts and not is_aggregator_bet:
+                print(f"⚠️ Line changed on send (attempt {attempt}/{max_attempts}): {send_error}")
+                print(f"   → Refetching game and re-checking tolerance vs expected {format_odds(expected_odds)}")
+                time.sleep(0.4)
+                refreshed = _refresh_game(game, sport_name)
+                if refreshed:
+                    # Re-extract live odds from the refreshed game
+                    _, new_handicap, new_odds = extract_line_data(refreshed, bet_type, team)
+                    print(f"   → New live: handicap={new_handicap}, odds={format_odds(new_odds)}")
+
+                    new_handicap_match = True if expected_handicap is None else (
+                        abs(float(new_handicap) - float(expected_handicap)) < 0.01
+                        if new_handicap is not None else False
+                    )
+                    new_odds_acceptable = _are_odds_acceptable(expected_odds, new_odds, is_aggregator_bet)
+
+                    if new_handicap_match and new_odds_acceptable:
+                        print(f"✅ New odds acceptable — retrying send (attempt {attempt + 1}/{max_attempts})")
+                        return place_bet(refreshed, bet_to_place, attempt + 1, max_attempts,
+                                         start_time, is_aggregator_bet, retries_attempted=retries_attempted)
+                    else:
+                        print(f"❌ New odds NOT acceptable (handicap_match={new_handicap_match}, "
+                              f"odds_acceptable={new_odds_acceptable}) — will retry one more refetch if attempts left")
+                        # Try once more on next attempt — odds may move back into tolerance
+                        if attempt + 1 < max_attempts:
+                            return place_bet(refreshed, bet_to_place, attempt + 1, max_attempts,
+                                             start_time, is_aggregator_bet, retries_attempted=retries_attempted)
+                        # Final attempt: report mismatch with the latest live odds
+                        final_eva = {
+                            "expected_odds": expected_odds,
+                            "actual_odds": new_odds,
+                            "expected_handicap": expected_handicap,
+                            "actual_handicap": new_handicap,
+                        }
+                        return _fail(game, bet_to_place,
+                                     f"Send error: {send_error} (line moved out of tolerance after {max_attempts} attempts)",
+                                     final_eva, start_time, is_aggregator_bet, response=send_response,
+                                     retries_attempted=retries_attempted)
+                else:
+                    print("⚠️ Could not refetch game for line-change retry")
+
             # Original failure
             return _fail(game, bet_to_place, f"Send error: {send_error}",
                          expected_vs_actual, start_time, is_aggregator_bet, response=send_response,
@@ -317,6 +361,24 @@ def place_bet(game, bet_to_place, attempt=1, max_attempts=3,
 # ═══════════════════════════════════════════════════════════════
 #  PRIVATE HELPERS
 # ═══════════════════════════════════════════════════════════════
+
+def _is_line_changed_error(error_msg):
+    """Detect 'line changed' / price-moved style errors from the sportsbook."""
+    if not error_msg:
+        return False
+    msg = str(error_msg).lower()
+    keywords = (
+        "line changed",
+        "line has changed",
+        "price changed",
+        "price has changed",
+        "odds changed",
+        "odds have changed",
+        "selection changed",
+        "selections changed",
+    )
+    return any(k in msg for k in keywords)
+
 
 def _are_odds_acceptable(expected, actual, is_aggregator):
     if expected is None or actual is None:
