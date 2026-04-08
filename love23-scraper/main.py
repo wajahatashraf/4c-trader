@@ -29,6 +29,9 @@ FOURCASTERS_URL = "https://api.4casters.io/lines/json/saveLine"
 
 # Performance
 ITERATION_DELAY = 0.5
+NIGHT_ITERATION_DELAY = 60      # Slow poll between 11 PM – 9 AM Central
+NIGHT_START_HOUR = 23           # 11 PM CT (inclusive)
+NIGHT_END_HOUR = 9              # 9 AM CT  (exclusive)
 API_WORKERS = 60
 BATCH_SIZE = 30                 # Max league IDs per schedule call
 RAM_THRESHOLD = 85.0
@@ -169,6 +172,19 @@ def _should_refresh_tennis(last_refresh_date) -> bool:
         return True
 
     return False
+
+
+def _current_iteration_delay() -> float:
+    """
+    Return the polling delay based on the current Central Time.
+    Between 11 PM and 9 AM CT, slow down to NIGHT_ITERATION_DELAY.
+    Otherwise, use the fast ITERATION_DELAY.
+    """
+    hour = datetime.now(CT).hour
+    # Night window wraps midnight: hour >= 23 OR hour < 9
+    if hour >= NIGHT_START_HOUR or hour < NIGHT_END_HOUR:
+        return NIGHT_ITERATION_DELAY
+    return ITERATION_DELAY
 
 
 # ── BATCHED FETCHING ──────────────────────────────────────
@@ -502,7 +518,7 @@ def main():
                 if api_queue.get_queue_size() > 0:
                     print(f"📦 Queue: {api_queue.get_queue_size()} waiting")
 
-                sleep_time = max(0, ITERATION_DELAY - iter_dur)
+                sleep_time = max(0, _current_iteration_delay() - iter_dur)
                 if sleep_time > 0:
                     time.sleep(sleep_time)
 
