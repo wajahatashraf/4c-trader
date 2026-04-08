@@ -7,7 +7,7 @@ Paste the output back so I can build the correct schema mapper.
 import json
 from client import Love23API
 
-api = Love23API(username="test001", password="77889900")
+api = Love23API(username="db5999", password="paigow")
 api.login()
 
 # Get all leagues

@@ -20,8 +20,8 @@ from api_sender import APIQueue
 
 # ── CONFIGURATION ─────────────────────────────────────────
 
-LOVE23_USERNAME = "test001"
-LOVE23_PASSWORD = "77889900"
+LOVE23_USERNAME = "db5999"
+LOVE23_PASSWORD = "paigow"
 
 FOURCASTERS_USERNAME = "love23"
 FOURCASTERS_PASSWORD = "93:PGh5Xums"

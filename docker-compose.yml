@@ -159,8 +159,8 @@ services:
     container_name: love23-scraper-bot-dev
     environment:
       - BET_MODE=DEV
-      - DEV_USERNAME=test001
-      - DEV_PASSWORD=77889900
+      - DEV_USERNAME=db5999
+      - DEV_PASSWORD=paigow
     restart: unless-stopped
     networks:
       - betting-network
@@ -172,8 +172,8 @@ services:
     container_name: love23-scraper-bot-prod
     environment:
       - BET_MODE=PROD
-      - PROD_USERNAME=test001
-      - PROD_PASSWORD=77889900
+      - PROD_USERNAME=db5999
+      - PROD_PASSWORD=paigow
     restart: unless-stopped
     networks:
       - betting-network
