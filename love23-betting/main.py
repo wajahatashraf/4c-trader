@@ -18,9 +18,9 @@ from monitors import (
     last_health_check_status,
 )
 from odds import format_odds
-from session import create_api_client
 from telegram import send_failed_bet_message, send_no_game_notification, route_notification
 from config import HEALTH_CHECK_INTERVAL
+from scheduler import start_scheduler, _is_active_hours, _now_central, START_HOUR, STOP_HOUR
 
 app = Flask(__name__)
 
@@ -31,6 +31,14 @@ app = Flask(__name__)
 
 @app.route("/api/place-bet-payload", methods=["POST"])
 def api_place_bet():
+    # ── Schedule gate ──
+    if not _is_active_hours():
+        now_str = _now_central().strftime("%H:%M %Z")
+        return jsonify({
+            "success": False,
+            "message": f"Server is outside active hours ({START_HOUR:02d}:00–{STOP_HOUR:02d}:00 Central). Current time: {now_str}",
+        }), 503
+
     start_time = time.time()
 
     payload = request.json
@@ -188,6 +196,7 @@ def api_live_games():
 
 @app.route("/api/health-status", methods=["GET"])
 def api_health_status():
+    now_str = _now_central().strftime("%H:%M %Z")
     return jsonify({
         "health_check_running": health_check_running,
         "last_check_time": last_health_check_time,
@@ -195,17 +204,24 @@ def api_health_status():
         "check_interval_seconds": HEALTH_CHECK_INTERVAL,
         "session_alive": session.api is not None and session.api.is_authenticated(),
         "token_exists": session.api is not None and session.api.access_token is not None,
+        "active_hours": f"{START_HOUR:02d}:00–{STOP_HOUR:02d}:00 Central",
+        "server_active": _is_active_hours(),
+        "current_time_central": now_str,
     })
 
 
 @app.route("/", methods=["GET"])
 def home():
+    now_str = _now_central().strftime("%H:%M %Z")
     return jsonify({
         "status": "ok",
         "message": "Love23 Betting Server ✅",
         "token_exists": session.api is not None and session.api.access_token is not None,
         "health_check_running": health_check_running,
         "health_check_interval": f"{HEALTH_CHECK_INTERVAL}s",
+        "active_hours": f"{START_HOUR:02d}:00–{STOP_HOUR:02d}:00 Central",
+        "server_active": _is_active_hours(),
+        "current_time_central": now_str,
     })
 
 
@@ -215,7 +231,8 @@ def home():
 
 if __name__ == "__main__":
     print("🚀 Starting Love23 betting server")
-    create_api_client()
-    start_health_check()
+    # Scheduler handles login/logout — do NOT call create_api_client() here
+    start_scheduler()
+    # RAM monitor runs independently of active hours
     start_ram_monitor()
     app.run(host="0.0.0.0", port=5013)
