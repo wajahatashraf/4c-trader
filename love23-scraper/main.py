@@ -34,8 +34,8 @@ FOURCASTERS_URL = os.getenv(
 SCRAPER_STATE_DIR = os.getenv("SCRAPER_STATE_DIR", "love23_states")
 SCRAPER_FAILED_QUEUE = os.getenv("SCRAPER_FAILED_QUEUE", "failed_queue.json")
 
-# Performance
-ITERATION_DELAY = 0.5
+# Performance (daytime gap between iterations; ps3838 scraper sets SCRAPER_ITERATION_DELAY=3)
+ITERATION_DELAY = float(os.getenv("SCRAPER_ITERATION_DELAY", "0.5"))
 NIGHT_ITERATION_DELAY = 60      # Slow poll between 11 PM – 9 AM Central
 NIGHT_START_HOUR = 23           # 11 PM CT (inclusive)
 NIGHT_END_HOUR = 9              # 9 AM CT  (exclusive)

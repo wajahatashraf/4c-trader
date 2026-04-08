@@ -26,19 +26,9 @@ gcloud artifacts repositories create $REPO_NAME \
 echo "✅ Artifact Registry repo ready"
 echo ""
 
-# gcloud --container-env treats commas as separators; FOURCASTERS_PASSWORD contains a comma.
-# Use --container-env-file (one KEY=VALUE per line) instead.
-CONTAINER_ENV=$(mktemp)
-trap 'rm -f "$CONTAINER_ENV"' EXIT
-cat > "$CONTAINER_ENV" <<'ENVEOF'
-BET_MODE=PROD
-LOVE23_USERNAME=test001
-LOVE23_PASSWORD=77889900
-FOURCASTERS_USERNAME=ps3838-l23
-FOURCASTERS_PASSWORD=c#|%19£2,Q4m
-SCRAPER_STATE_DIR=love23_states_ps3838
-SCRAPER_FAILED_QUEUE=failed_queue_ps3838.json
-ENVEOF
+# gcloud --container-env treats commas as separators; use --container-env-file (see container-env.ps3838).
+SCRIPT_DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" && pwd )"
+CONTAINER_ENV="$SCRIPT_DIR/container-env.ps3838"
 
 echo "🖥️ Creating VM '$VM_NAME'..."
 gcloud compute instances create-with-container $VM_NAME \
