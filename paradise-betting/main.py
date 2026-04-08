@@ -13,6 +13,7 @@ from odds import format_odds
 from session import create_new_driver
 from telegram import *
 from config import HEALTH_CHECK_INTERVAL
+from scheduler import start_scheduler, _is_active_hours, _now_central, START_HOUR, STOP_HOUR
 
 app = Flask(__name__)
 
@@ -23,6 +24,14 @@ app = Flask(__name__)
 
 @app.route("/api/place-bet-payload", methods=["POST"])
 def api_place_bet():
+    # ── Schedule gate ──
+    if not _is_active_hours():
+        now_str = _now_central().strftime("%H:%M %Z")
+        return jsonify({
+            "success": False,
+            "message": f"Server is outside active hours ({START_HOUR:02d}:00–{STOP_HOUR:02d}:00 Central). Current time: {now_str}",
+        }), 503
+
     start_time = time.time()
 
     payload = request.json
@@ -33,19 +42,6 @@ def api_place_bet():
     tx_id = payload.get("tx_id")
     if tx_id is not None and tx_id in session.already_processed_txids:
         print(f"⚠️ Duplicate tx_id rejected: {tx_id}")
-        # bet_info = payload.get("bet_to_place", {})
-        # msg = (
-        #     f"⚠️ <b>DUPLICATE TX REJECTED (PW)</b>\n"
-        #     f"tx_id: <code>{tx_id}</code>\n"
-        #     f"Match ID: {payload.get('match_id', 'N/A')}\n"
-        #     f"Sport: {bet_info.get('sport_name', 'N/A')}\n"
-        #     f"Type: {bet_info.get('type', 'N/A').upper()}\n"
-        #     f"Team: {bet_info.get('team', 'N/A')} | "
-        #     f"Handicap: {bet_info.get('handicap', 'N/A')} | "
-        #     f"Odds: {bet_info.get('odds', 'N/A')} | "
-        #     f"Amount: ${bet_info.get('amount', 'N/A')}"
-        # )
-        # send_failed_bet_message(msg)
         return jsonify({"success": False, "message": f"tx_id {tx_id} already processed"}), 200
 
     session.bet_in_progress = True
@@ -187,6 +183,7 @@ def api_live_games():
 
 @app.route("/api/health-status", methods=["GET"])
 def api_health_status():
+    now_str = _now_central().strftime("%H:%M %Z")
     return jsonify({
         "health_check_running": health_check_running,
         "last_check_time": last_health_check_time,
@@ -194,17 +191,24 @@ def api_health_status():
         "check_interval_seconds": HEALTH_CHECK_INTERVAL,
         "driver_alive": session.driver is not None,
         "token_exists": session.current_token is not None,
+        "active_hours": f"{START_HOUR:02d}:00–{STOP_HOUR:02d}:00 Central",
+        "server_active": _is_active_hours(),
+        "current_time_central": now_str,
     })
 
 
 @app.route("/", methods=["GET"])
 def home():
+    now_str = _now_central().strftime("%H:%M %Z")
     return jsonify({
         "status": "ok",
         "message": "ParadiseWager Server ✅",
         "token_exists": session.current_token is not None,
         "health_check_running": health_check_running,
         "health_check_interval": f"{HEALTH_CHECK_INTERVAL}s",
+        "active_hours": f"{START_HOUR:02d}:00–{STOP_HOUR:02d}:00 Central",
+        "server_active": _is_active_hours(),
+        "current_time_central": now_str,
     })
 
 
@@ -214,7 +218,8 @@ def home():
 
 if __name__ == "__main__":
     print("🚀 Starting ParadiseWager server")
-    create_new_driver()
-    start_health_check()
+    # Scheduler handles driver start/stop — do NOT call create_new_driver() here
+    start_scheduler()
+    # RAM monitor runs independently of active hours
     start_ram_monitor()
     app.run(host="0.0.0.0", port=5013)
