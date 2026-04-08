@@ -26,6 +26,20 @@ gcloud artifacts repositories create $REPO_NAME \
 echo "✅ Artifact Registry repo ready"
 echo ""
 
+# gcloud --container-env treats commas as separators; FOURCASTERS_PASSWORD contains a comma.
+# Use --container-env-file (one KEY=VALUE per line) instead.
+CONTAINER_ENV=$(mktemp)
+trap 'rm -f "$CONTAINER_ENV"' EXIT
+cat > "$CONTAINER_ENV" <<'ENVEOF'
+BET_MODE=PROD
+LOVE23_USERNAME=test001
+LOVE23_PASSWORD=77889900
+FOURCASTERS_USERNAME=ps3838-l23
+FOURCASTERS_PASSWORD=c#|%19£2,Q4m
+SCRAPER_STATE_DIR=love23_states_ps3838
+SCRAPER_FAILED_QUEUE=failed_queue_ps3838.json
+ENVEOF
+
 echo "🖥️ Creating VM '$VM_NAME'..."
 gcloud compute instances create-with-container $VM_NAME \
   --project=$PROJECT_ID \
@@ -34,13 +48,7 @@ gcloud compute instances create-with-container $VM_NAME \
   --container-image=python:3.11-slim \
   --container-command="sleep" \
   --container-arg="infinity" \
-  --container-env=BET_MODE=PROD \
-  --container-env=LOVE23_USERNAME=test001 \
-  --container-env=LOVE23_PASSWORD=77889900 \
-  --container-env=FOURCASTERS_USERNAME=ps3838-l23 \
-  --container-env=FOURCASTERS_PASSWORD='c#|%19£2,Q4m' \
-  --container-env=SCRAPER_STATE_DIR=love23_states_ps3838 \
-  --container-env=SCRAPER_FAILED_QUEUE=failed_queue_ps3838.json \
+  --container-env-file="$CONTAINER_ENV" \
   --tags=love23-scraper-ps3838 \
   --boot-disk-size=30GB \
   --boot-disk-type=pd-balanced \
