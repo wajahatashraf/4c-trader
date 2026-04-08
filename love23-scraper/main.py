@@ -323,6 +323,7 @@ def main():
     iteration = 0
     consecutive_errors = 0
     consecutive_empty = 0
+    waiting_for_retry = False
     MAX_CONSECUTIVE_ERRORS = 2
 
     try:
@@ -353,17 +354,30 @@ def main():
                 # Fetch ALL schedules in batched calls
                 league_results, raw_games_by_id = fetch_all_schedules_batched(api, league_map, skip_state)
 
-                # If we got 0 leagues back, the token might be dead
+                # Empty handling:
+                #   3 consecutive empties → wait 60s and retry once
+                #   if that retry is ALSO empty → force relogin
                 if not league_results:
                     consecutive_empty += 1
-                    if consecutive_empty >= 3:
-                        print(f"⚠️ {consecutive_empty} consecutive empty results — forcing relogin")
+
+                    if waiting_for_retry:
+                        # This is the post-wait retry — still empty, so relogin
+                        print("⚠️ Post-wait retry still empty — forcing relogin")
+                        waiting_for_retry = False
+                        consecutive_empty = 0
                         time.sleep(3)
                         api.login()
+                        continue
+
+                    if consecutive_empty >= 3:
+                        print(f"⚠️ {consecutive_empty} consecutive empty results — sleeping 60s before retry")
+                        time.sleep(60)
+                        waiting_for_retry = True
                         consecutive_empty = 0
                         continue
                 else:
                     consecutive_empty = 0
+                    waiting_for_retry = False
 
                 total_sent = 0
                 total_changes = 0
