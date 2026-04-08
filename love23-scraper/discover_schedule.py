@@ -5,9 +5,14 @@ Paste the output back so I can build the correct schema mapper.
 """
 
 import json
+import os
+
 from client import Love23API
 
-api = Love23API(username="db5999", password="paigow")
+api = Love23API(
+    username=os.getenv("LOVE23_USERNAME", "db5999"),
+    password=os.getenv("LOVE23_PASSWORD", "paigow"),
+)
 api.login()
 
 # Get all leagues

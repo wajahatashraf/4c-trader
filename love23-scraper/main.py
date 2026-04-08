@@ -1,4 +1,5 @@
 import json
+import os
 import time
 import gc
 import threading
@@ -19,13 +20,19 @@ from state_manager import StateManager
 from api_sender import APIQueue
 
 # ── CONFIGURATION ─────────────────────────────────────────
+# Override via environment (e.g. second scraper: test001 + ps3838-l23 4casters user).
 
-LOVE23_USERNAME = "db5999"
-LOVE23_PASSWORD = "paigow"
+LOVE23_USERNAME = os.getenv("LOVE23_USERNAME", "db5999")
+LOVE23_PASSWORD = os.getenv("LOVE23_PASSWORD", "paigow")
 
-FOURCASTERS_USERNAME = "love23"
-FOURCASTERS_PASSWORD = "93:PGh5Xums"
-FOURCASTERS_URL = "https://api.4casters.io/lines/json/saveLine"
+FOURCASTERS_USERNAME = os.getenv("FOURCASTERS_USERNAME", "love23")
+FOURCASTERS_PASSWORD = os.getenv("FOURCASTERS_PASSWORD", "93:PGh5Xums")
+FOURCASTERS_URL = os.getenv(
+    "FOURCASTERS_URL", "https://api.4casters.io/lines/json/saveLine"
+)
+
+SCRAPER_STATE_DIR = os.getenv("SCRAPER_STATE_DIR", "love23_states")
+SCRAPER_FAILED_QUEUE = os.getenv("SCRAPER_FAILED_QUEUE", "failed_queue.json")
 
 # Performance
 ITERATION_DELAY = 0.5
@@ -299,16 +306,19 @@ def fetch_all_schedules_batched(
 
 def main():
     print("🚀 Starting Love23 line scraper (hardcoded leagues, batched)")
-    print(f"🔄 Interval: {ITERATION_DELAY}s | Batch size: {BATCH_SIZE}\n")
+    print(f"🔄 Interval: {ITERATION_DELAY}s | Batch size: {BATCH_SIZE}")
+    print(
+        f"🔑 Love23: {LOVE23_USERNAME} → 4casters API user: {FOURCASTERS_USERNAME}\n"
+    )
 
-    state_manager = StateManager(state_dir="love23_states")
+    state_manager = StateManager(state_dir=SCRAPER_STATE_DIR)
     api_queue = APIQueue(
         api_url=FOURCASTERS_URL,
         username=FOURCASTERS_USERNAME,
         password=FOURCASTERS_PASSWORD,
         timeout=3
     )
-    api_queue.load_queue_from_file()
+    api_queue.load_queue_from_file(SCRAPER_FAILED_QUEUE)
 
     api = Love23API(username=LOVE23_USERNAME, password=LOVE23_PASSWORD)
     api.login()
@@ -555,7 +565,7 @@ def main():
     finally:
         print("\n🧹 Cleanup...")
         if api_queue.get_queue_size() > 0:
-            api_queue.save_queue_to_file()
+            api_queue.save_queue_to_file(SCRAPER_FAILED_QUEUE)
         api.logout()
         print("✅ Shutdown complete")
 
