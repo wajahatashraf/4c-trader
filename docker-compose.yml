@@ -194,6 +194,7 @@ services:
       FOURCASTERS_PASSWORD: "c#|%19£2,Q4m"
       SCRAPER_STATE_DIR: love23_states_ps3838
       SCRAPER_FAILED_QUEUE: failed_queue_ps3838.json
+      SCRAPER_ITERATION_DELAY: "3"
     restart: unless-stopped
     networks:
       - betting-network
@@ -211,6 +212,7 @@ services:
       FOURCASTERS_PASSWORD: "c#|%19£2,Q4m"
       SCRAPER_STATE_DIR: love23_states_ps3838
       SCRAPER_FAILED_QUEUE: failed_queue_ps3838.json
+      SCRAPER_ITERATION_DELAY: "3"
     restart: unless-stopped
     networks:
       - betting-network
