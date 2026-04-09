@@ -26,7 +26,14 @@ warnings.filterwarnings("ignore", category=ResourceWarning)
 #  CHROME VERSION DETECTION
 # ═══════════════════════════════════════════════════════════════
 
+_cached_chrome_version = None
+
+
 def get_chrome_major_version():
+    global _cached_chrome_version
+    if _cached_chrome_version is not None:
+        return _cached_chrome_version
+
     system = platform.system()
 
     if system == "Windows":
@@ -35,7 +42,8 @@ def get_chrome_major_version():
             output = subprocess.check_output(cmd, shell=True, stderr=subprocess.DEVNULL)
             version = output.decode().strip().split()[-1]
             print(f"Detected Chrome version: {version}")
-            return int(version.split(".")[0])
+            _cached_chrome_version = int(version.split(".")[0])
+            return _cached_chrome_version
         except Exception:
             raise RuntimeError("Chrome not found on Windows")
 
@@ -46,7 +54,8 @@ def get_chrome_major_version():
             ).decode()
             version = re.search(r"(\d+)\.", output).group(1)
             print(f"Detected Chrome version: {output.strip()}")
-            return int(version)
+            _cached_chrome_version = int(version)
+            return _cached_chrome_version
         except Exception:
             raise RuntimeError("Google Chrome not found on Linux")
 

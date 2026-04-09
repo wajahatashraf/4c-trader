@@ -22,6 +22,10 @@ relogin_in_progress = False
 bet_in_progress = False
 already_processed_txids = []
 
+# ── Pending bet queue (used when Chrome is down) ──
+pending_bets = []          # list of payload dicts
+pending_bets_lock = threading.Lock()
+
 
 # ═══════════════════════════════════════════════════════════════
 #  ZOMBIE CLEANUP
@@ -42,6 +46,54 @@ def kill_zombie_chromes():
 #  DRIVER LIFECYCLE
 # ═══════════════════════════════════════════════════════════════
 
+def queue_bet(payload: dict):
+    """Add a bet payload to the pending queue for processing once Chrome recovers."""
+    with pending_bets_lock:
+        pending_bets.append(payload)
+    print(f"📥 Bet queued (queue size: {len(pending_bets)}): tx_id={payload.get('tx_id')}")
+
+
+def _drain_pending_bets():
+    """
+    Process all queued bets after Chrome recovers.
+    Runs in a background thread so it doesn't block the relogin caller.
+    """
+    import time as _time
+    from bet_placer import place_bet
+    from game_matcher import match_game_with_retry
+
+    with pending_bets_lock:
+        bets_to_process = list(pending_bets)
+        pending_bets.clear()
+
+    if not bets_to_process:
+        return
+
+    print(f"🔄 Draining {len(bets_to_process)} queued bet(s)...")
+    for payload in bets_to_process:
+        tx_id = payload.get("tx_id")
+        # Skip already processed
+        if tx_id is not None and tx_id in already_processed_txids:
+            print(f"⏭️ Queued bet tx_id={tx_id} already processed, skipping")
+            continue
+        try:
+            print(f"🎯 Processing queued bet tx_id={tx_id}")
+            start_time = _time.time()
+            game, mismatch, attempts_made = match_game_with_retry(payload)
+            if not game:
+                print(f"❌ Queued bet tx_id={tx_id}: no matching game found")
+                continue
+            is_aggregator = payload.get("is_aggregator_bet", False)
+            result = place_bet(game, payload["bet_to_place"], start_time=start_time,
+                               is_aggregator_bet=is_aggregator, retries_attempted=attempts_made)
+            if result.get("success") and tx_id is not None:
+                already_processed_txids.insert(0, tx_id)
+                already_processed_txids[:] = already_processed_txids[:250]
+            print(f"{'✅' if result.get('success') else '❌'} Queued bet tx_id={tx_id}: {result.get('success')}")
+        except Exception as e:
+            print(f"❌ Queued bet tx_id={tx_id} failed: {e}")
+
+
 def create_new_driver():
     """Quit old driver, kill zombies, create fresh driver + token."""
     global driver, current_token
@@ -56,6 +108,10 @@ def create_new_driver():
     kill_zombie_chromes()
     driver, current_token = create_driver(headless=True, max_retries=10)
     print("✅ Logged in — driver is live (ParadiseWager)")
+
+    # Process any bets that arrived while Chrome was down
+    if pending_bets:
+        threading.Thread(target=_drain_pending_bets, daemon=True).start()
 
 
 def _safe_relogin(dead_driver=None):

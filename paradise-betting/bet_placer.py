@@ -134,6 +134,15 @@ def place_bet(game, bet_to_place, attempt=1, max_attempts=3,
                      retries_attempted=retries_attempted)
 
     try:
+        if not add_raw or not add_raw.strip():
+            print("❌ AddBet returned empty response")
+            if attempt < max_attempts:
+                return _relogin_and_retry(game, bet_to_place, sport_name, attempt, max_attempts,
+                                          start_time, is_aggregator_bet, retries_attempted=retries_attempted)
+            return _fail(game, bet_to_place, "AddBet returned empty response",
+                         expected_vs_actual, start_time, is_aggregator_bet,
+                         retries_attempted=retries_attempted)
+
         add_response = json.loads(add_raw)
         print(f"📋 AddBet response ({add_dur:.2f}s): {json.dumps(add_response)[:500]}")
 

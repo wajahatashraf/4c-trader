@@ -44,6 +44,17 @@ def api_place_bet():
         print(f"⚠️ Duplicate tx_id rejected: {tx_id}")
         return jsonify({"success": False, "message": f"tx_id {tx_id} already processed"}), 200
 
+    # ── Chrome readiness check ──
+    if session.driver is None or session.relogin_in_progress:
+        session.queue_bet(payload)
+        print(f"📥 Chrome not ready — bet queued (tx_id={tx_id})")
+        return jsonify({
+            "success": False,
+            "queued": True,
+            "message": "Chrome is restarting. Bet queued and will be placed automatically when Chrome recovers.",
+            "tx_id": tx_id,
+        }), 202
+
     session.bet_in_progress = True
     try:
         game, mismatch, attempts_made = match_game_with_retry(payload)
