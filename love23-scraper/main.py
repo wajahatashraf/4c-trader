@@ -36,9 +36,10 @@ SCRAPER_FAILED_QUEUE = os.getenv("SCRAPER_FAILED_QUEUE", "failed_queue.json")
 
 # Performance (daytime gap between iterations; ps3838 scraper sets SCRAPER_ITERATION_DELAY=3)
 ITERATION_DELAY = float(os.getenv("SCRAPER_ITERATION_DELAY", "0.5"))
-NIGHT_ITERATION_DELAY = 60      # Slow poll between 11 PM – 9 AM Central
+NIGHT_ITERATION_DELAY = 60      # Slow poll between 11 PM – 9 AM Central (only if RUN_AT_NIGHT=true)
 NIGHT_START_HOUR = 23           # 11 PM CT (inclusive)
 NIGHT_END_HOUR = 9              # 9 AM CT  (exclusive)
+RUN_AT_NIGHT = os.getenv("SCRAPER_RUN_AT_NIGHT", "false").lower() == "true"  # Default instance pauses at night
 API_WORKERS = 60
 BATCH_SIZE = 30                 # Max league IDs per schedule call
 RAM_THRESHOLD = 85.0
@@ -181,15 +182,34 @@ def _should_refresh_tennis(last_refresh_date) -> bool:
     return False
 
 
+def _is_night_hours() -> bool:
+    """Return True if current CT time is in the night window (11 PM – 9 AM)."""
+    hour = datetime.now(CT).hour
+    return hour >= NIGHT_START_HOUR or hour < NIGHT_END_HOUR
+
+
+def _sleep_until_morning():
+    """
+    Sleep until NIGHT_END_HOUR (9 AM CT).
+    Used by the default instance which does not run at night.
+    """
+    now_ct = datetime.now(CT)
+    # Calculate next 9 AM CT
+    wake = now_ct.replace(hour=NIGHT_END_HOUR, minute=0, second=0, microsecond=0)
+    if now_ct >= wake:
+        wake += timedelta(days=1)
+    sleep_secs = (wake - now_ct).total_seconds()
+    print(f"🌙 Night mode: pausing until {wake.strftime('%Y-%m-%d %H:%M:%S')} CT ({sleep_secs / 3600:.1f}h)")
+    time.sleep(sleep_secs)
+
+
 def _current_iteration_delay() -> float:
     """
     Return the polling delay based on the current Central Time.
-    Between 11 PM and 9 AM CT, slow down to NIGHT_ITERATION_DELAY.
-    Otherwise, use the fast ITERATION_DELAY.
+    If RUN_AT_NIGHT=true: slow down to NIGHT_ITERATION_DELAY during night hours.
+    If RUN_AT_NIGHT=false (default): night check is handled externally — always return ITERATION_DELAY.
     """
-    hour = datetime.now(CT).hour
-    # Night window wraps midnight: hour >= 23 OR hour < 9
-    if hour >= NIGHT_START_HOUR or hour < NIGHT_END_HOUR:
+    if RUN_AT_NIGHT and _is_night_hours():
         return NIGHT_ITERATION_DELAY
     return ITERATION_DELAY
 
@@ -527,6 +547,11 @@ def main():
 
                 if api_queue.get_queue_size() > 0:
                     print(f"📦 Queue: {api_queue.get_queue_size()} waiting")
+
+                # Default instance: pause entirely during night hours
+                if not RUN_AT_NIGHT and _is_night_hours():
+                    _sleep_until_morning()
+                    continue
 
                 sleep_time = max(0, _current_iteration_delay() - iter_dur)
                 if sleep_time > 0:
