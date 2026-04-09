@@ -158,9 +158,9 @@ services:
       dockerfile: Dockerfile
     container_name: love23-scraper-bot-dev
     environment:
-      - BET_MODE=DEV
-      - DEV_USERNAME=db5999
-      - DEV_PASSWORD=paigow
+      BET_MODE: DEV
+      LOVE23_USERNAME: db5999
+      LOVE23_PASSWORD: paigow
     restart: unless-stopped
     networks:
       - betting-network
@@ -171,9 +171,48 @@ services:
       dockerfile: Dockerfile
     container_name: love23-scraper-bot-prod
     environment:
-      - BET_MODE=PROD
-      - PROD_USERNAME=db5999
-      - PROD_PASSWORD=paigow
+      BET_MODE: PROD
+      LOVE23_USERNAME: db5999
+      LOVE23_PASSWORD: paigow
+    restart: unless-stopped
+    networks:
+      - betting-network
+    profiles:
+      - prod
+
+  # Second scraper: Love23 test001 → 4casters ps3838-l23 (separate state/queue paths)
+  love23-scraper-ps3838-dev:
+    build:
+      context: ./love23-scraper
+      dockerfile: Dockerfile
+    container_name: love23-scraper-ps3838-bot-dev
+    environment:
+      BET_MODE: DEV
+      LOVE23_USERNAME: test001
+      LOVE23_PASSWORD: "77889900"
+      FOURCASTERS_USERNAME: ps3838-l23
+      FOURCASTERS_PASSWORD: "c#|%19£2,Q4m"
+      SCRAPER_STATE_DIR: love23_states_ps3838
+      SCRAPER_FAILED_QUEUE: failed_queue_ps3838.json
+      SCRAPER_ITERATION_DELAY: "3"
+    restart: unless-stopped
+    networks:
+      - betting-network
+
+  love23-scraper-ps3838-prod:
+    build:
+      context: ./love23-scraper
+      dockerfile: Dockerfile
+    container_name: love23-scraper-ps3838-bot-prod
+    environment:
+      BET_MODE: PROD
+      LOVE23_USERNAME: test001
+      LOVE23_PASSWORD: "77889900"
+      FOURCASTERS_USERNAME: ps3838-l23
+      FOURCASTERS_PASSWORD: "c#|%19£2,Q4m"
+      SCRAPER_STATE_DIR: love23_states_ps3838
+      SCRAPER_FAILED_QUEUE: failed_queue_ps3838.json
+      SCRAPER_ITERATION_DELAY: "3"
     restart: unless-stopped
     networks:
       - betting-network
