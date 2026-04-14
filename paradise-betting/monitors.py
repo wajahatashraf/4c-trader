@@ -7,11 +7,9 @@ import json
 import os
 import threading
 import time
-
 import psutil
-
-from browser import timed_call_api
-from config import HEALTH_CHECK_INTERVAL, RAM_CHECK_INTERVAL, RAM_CRITICAL, SPORT_IDS, SCHEDULES_URL
+from browser import timed_call_api_get
+from config import HEALTH_CHECK_INTERVAL, RAM_CHECK_INTERVAL, RAM_CRITICAL
 from session import lock, _safe_relogin, kill_zombie_chromes
 from telegram import send_telegram_message
 
@@ -49,13 +47,13 @@ def session_health_check_loop():
                     relogin_reason = "no driver"
                 else:
                     try:
-                        payload = [{"IdSport": SPORT_IDS["NBA"], "Period": 0}]
-                        _, resp, duration = timed_call_api(
-                            session.driver, session.current_token, SCHEDULES_URL, payload
+                        balance_url = "/player-api/api/customer/balance"
+                        _, resp, duration = timed_call_api_get(
+                            session.driver, session.current_token, balance_url
                         )
                         data = json.loads(resp)
 
-                        if isinstance(data, list) and len(data) > 0:
+                        if isinstance(data, dict):
                             last_health_check_time = time.time()
                             last_health_check_status = "OK"
                             consecutive_failures = 0

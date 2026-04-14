@@ -321,3 +321,65 @@ def timed_call_api(driver, token, url, payload):
     start = time.time()
     status, text = call_api_with_driver(driver, token, url, payload)
     return status, text, time.time() - start
+
+
+def call_api_get_with_driver(driver, token, url):
+    """Make a GET API call via the browser's JS fetch()."""
+    try:
+        current_url = driver.current_url
+        if "paradisewager.com" not in current_url:
+            print(f"⚠️ Driver on wrong page ({current_url[:60]}) — navigating to MAIN_URL")
+            driver.get(MAIN_URL)
+            time.sleep(1)
+    except Exception as nav_err:
+        raise RuntimeError(f"AUTH_EXPIRED: driver navigation failed - {str(nav_err)[:80]}")
+
+    script = """
+        const token = arguments[0];
+
+        return fetch("%s", {
+            method: "GET",
+            credentials: "include",
+            headers: {
+                "Accept": "application/json, text/plain, */*",
+                "Authorization": "Bearer " + token
+            }
+        })
+        .then(res => {
+            const status = res.status;
+            return res.text().then(text => JSON.stringify({status: status, body: text}));
+        })
+        .catch(err => JSON.stringify({status: 0, error: err.toString()}));
+    """ % url
+
+    try:
+        result_json = driver.execute_script(script, token)
+        result = json.loads(result_json)
+
+        status = result.get("status", 0)
+        body = result.get("body", "")
+        error = result.get("error", "")
+
+        if error:
+            print(f"⚠️ JS fetch error: {error}")
+            raise RuntimeError("AUTH_EXPIRED")
+        if status in (401, 403):
+            raise RuntimeError("AUTH_EXPIRED")
+        if status == 500:
+            raise RuntimeError("SERVER_500")
+        if status == 0:
+            raise RuntimeError("AUTH_EXPIRED")
+
+        return status, body
+
+    except RuntimeError:
+        raise
+    except Exception as e:
+        raise RuntimeError(f"AUTH_EXPIRED: driver error - {str(e)[:100]}")
+
+
+def timed_call_api_get(driver, token, url):
+    """GET API call returning (status_code, response_text, duration_seconds)."""
+    start = time.time()
+    status, text = call_api_get_with_driver(driver, token, url)
+    return status, text, time.time() - start

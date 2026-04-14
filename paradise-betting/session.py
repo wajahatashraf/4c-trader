@@ -6,8 +6,12 @@
 import subprocess
 import threading
 import time
-
+from datetime import datetime
+import pytz
 from browser import create_driver
+from telegram import send_telegram_message
+
+_CENTRAL = pytz.timezone("America/Chicago")
 
 
 # ═══════════════════════════════════════════════════════════════
@@ -98,6 +102,8 @@ def create_new_driver():
     """Quit old driver, kill zombies, create fresh driver + token."""
     global driver, current_token
 
+    is_relogin = driver is not None  # True if replacing an existing session
+
     if driver is not None:
         try:
             driver.quit()
@@ -108,6 +114,17 @@ def create_new_driver():
     kill_zombie_chromes()
     driver, current_token = create_driver(headless=True, max_retries=10)
     print("✅ Logged in — driver is live (ParadiseWager)")
+
+    try:
+        now_str = datetime.now(_CENTRAL).strftime("%Y-%m-%d %H:%M %Z")
+        label = "🔄 <b>Re-Login</b>" if is_relogin else "🔑 <b>Login</b>"
+        send_telegram_message(
+            f"{label} <b>(PW)</b>\n"
+            f"🕐 Time: {now_str}\n"
+            f"✅ Session started successfully."
+        )
+    except Exception as e:
+        print(f"⚠️ Login Telegram notification failed: {e}")
 
     # Process any bets that arrived while Chrome was down
     if pending_bets:
