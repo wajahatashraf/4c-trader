@@ -24,7 +24,7 @@ from telegram import (
 #  PLACE BET
 # ═══════════════════════════════════════════════════════════════
 
-def place_bet(game, bet_to_place, attempt=1, max_attempts=3,
+def place_bet(game, bet_to_place, attempt=1, max_attempts=2,
               start_time=None, is_aggregator_bet=False):
     """Place a bet on BetWar via ProcessWagers API."""
     import session  # read current driver/token

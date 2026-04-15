@@ -160,7 +160,7 @@ def match_game(payload, live_games):
 #  MATCH WITH RETRIES
 # ═══════════════════════════════════════════════════════════════
 
-def match_game_with_retry(payload, max_retries=3):
+def match_game_with_retry(payload, max_retries=2):
     """
     Fetch fresh data and try to match the game.
     ONLY retries on odds mismatch (refetch without relogin).
