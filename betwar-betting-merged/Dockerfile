@@ -59,7 +59,7 @@ COPY scraper_helper.py .
 COPY session.py .
 COPY state_manager.py .
 COPY telegram.py .
-
+COPY scheduler.py .
 # Expose port
 EXPOSE 5010
 
