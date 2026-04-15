@@ -16,12 +16,21 @@ from odds import format_odds
 from session import create_new_driver
 from telegram import *
 from scraper import start_scraper, scraper_running
+from scheduler import start_scheduler, _is_active_hours, _now_central, START_HOUR, STOP_HOUR
 
 app = Flask(__name__)
 
 
 @app.route("/api/place-bet-payload", methods=["POST"])
 def api_place_bet():
+    # ── Schedule gate ──
+    if not _is_active_hours():
+        now_str = _now_central().strftime("%H:%M %Z")
+        return jsonify({
+            "success": False,
+            "message": f"Server is outside active hours ({START_HOUR:02d}:00–{STOP_HOUR:02d}:00 Central). Current time: {now_str}",
+        }), 503
+
     start_time = time.time()
     payload = request.json
     if not payload:
@@ -143,19 +152,37 @@ def api_ram_status():
     })
 
 
+@app.route("/api/health-status", methods=["GET"])
+def api_health_status():
+    now_str = _now_central().strftime("%H:%M %Z")
+    return jsonify({
+        "driver_alive": session.driver is not None,
+        "token_exists": session.current_token is not None,
+        "scraper_running": scraper_running,
+        "active_hours": f"{START_HOUR:02d}:00–{STOP_HOUR:02d}:00 Central",
+        "server_active": _is_active_hours(),
+        "current_time_central": now_str,
+    })
+
+
 @app.route("/", methods=["GET"])
 def home():
+    now_str = _now_central().strftime("%H:%M %Z")
     return jsonify({
         "status": "ok",
-        "message": "Server running ✅ (bet server + background scraper)",
+        "message": "Betwar Server ✅ (bet server + background scraper)",
         "current_token_exists": session.current_token is not None,
         "scraper_running": scraper_running,
+        "active_hours": f"{START_HOUR:02d}:00–{STOP_HOUR:02d}:00 Central",
+        "server_active": _is_active_hours(),
+        "current_time_central": now_str,
     })
 
 
 if __name__ == "__main__":
-    print("🚀 Starting bet server + background scraper")
-    create_new_driver()
+    print("🚀 Starting Betwar bet server + background scraper")
+    # Scheduler handles driver + scraper start/stop — do NOT call them here
+    start_scheduler()
+    # RAM monitor runs independently of active hours
     start_ram_monitor()
-    start_scraper()
     app.run(host="0.0.0.0", port=5010)
