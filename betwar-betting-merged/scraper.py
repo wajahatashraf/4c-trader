@@ -155,6 +155,8 @@ def _process_one_sport(sport_name, value, state_manager, api_queue):
         resp_data, duration = _fetch_sport(sport_name, value)
     except Exception as e:
         print(f"❌ Scraper fetch {sport_name}: {str(e)[:120]}")
+        gen = session.get_driver_generation()
+        session.relogin(failed_generation=gen)
         raise
 
     games = _process_response(sport_name, resp_data) if resp_data else {}
