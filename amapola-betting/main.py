@@ -14,7 +14,7 @@ from game_matcher import fetch_live_games, match_game_with_retry
 from monitors import start_ram_monitor
 from odds import format_odds
 from scheduler import START_HOUR, STOP_HOUR, _is_active_hours, _now_central, start_scheduler
-from telegram import route_notification
+from telegram import route_notification, send_no_game_notification
 
 app = Flask(__name__)
 
@@ -155,6 +155,7 @@ def _handle_no_game(payload, mismatch, time_taken, retries_attempted=None):
             "time_taken": round(time_taken, 2),
         }), 200
     else:
+        send_no_game_notification(payload, mismatch, time_taken=time_taken, retries_attempted=retries_attempted)
         return jsonify({
             "is_game_matched": False,
             "success": False,
