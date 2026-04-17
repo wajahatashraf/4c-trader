@@ -46,8 +46,16 @@ COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
 # Copy application files
+COPY bet_placer.py .
+COPY browser.py .
+COPY config.py .
+COPY game_matcher.py .
 COPY main.py .
-COPY helper.py .
+COPY monitors.py .
+COPY odds.py .
+COPY session.py .
+COPY telegram.py .
+COPY scheduler.py .
 
 # Expose port
 EXPOSE 5013
