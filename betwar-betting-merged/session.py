@@ -6,9 +6,14 @@
 import subprocess
 import threading
 import time
+from datetime import datetime
+
+import pytz
 
 from browser import create_driver
 from telegram import send_telegram_message
+
+_CENTRAL = pytz.timezone("America/Chicago")
 
 
 # ═══════════════════════════════════════════════════════════════
@@ -75,10 +80,15 @@ def create_new_driver():
 
     # Notify on every login / relogin
     try:
-        event_type = "Login" if _driver_generation == 1 else "Relogin"
+        now_str = datetime.now(_CENTRAL).strftime("%Y-%m-%d %H:%M %Z")
+        if _driver_generation == 1:
+            label = "✅ Login"
+        else:
+            label = "✅ Re-Login"
         send_telegram_message(
-            f"🔐 <b>{event_type} successful (Betwar)</b>\n"
-            f"Driver generation: <b>{_driver_generation}</b>"
+            f"{label} <b>(Betwar)</b>\n"
+            f"🕐 Time: {now_str}\n"
+            f"✅ Session started successfully."
         )
     except Exception as e:
         print(f"⚠️ Failed to send login Telegram notification: {e}")
