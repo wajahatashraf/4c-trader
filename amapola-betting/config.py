@@ -43,6 +43,8 @@ SPORT_CONFIGS = {
     "NBA": {"sportType": "Basketball", "sportSubType": "NBA"},
     "NCAAB": {"sportType": "Basketball", "sportSubType": "College Basketball"},
     "NBA_PROPS": {"sportType": "Basketball", "sportSubType": "Nba-Player Props"},
+    "NBA_PROPS": {"sportType": "Basketball", "sportSubType": "Nba-Player Props"},
+    "MLB_PROPS": {"sportType": "Baseball", "sportSubType": "Mlb-Player Props"},
     "NHL": {"sportType": "Hockey", "sportSubType": "NHL"},
     "UFC": {"sportType": "Fighting", "sportSubType": "UFC"},
 }
