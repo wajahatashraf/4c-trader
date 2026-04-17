@@ -31,8 +31,8 @@ gcloud compute instances create-with-container $VM_NAME \
   --machine-type=e2-medium \
   --container-image=us-central1-docker.pkg.dev/$PROJECT_ID/$REPO_NAME/$COMMIT_SHA \
   --container-env=BET_MODE=PROD \
-  --container-env=PROD_USERNAME=pc5761 \
-  --container-env=PROD_PASSWORD=cas \
+  --container-env=PROD_USERNAME=PC8345 \
+  --container-env=PROD_PASSWORD=casterstst \
   --container-env=TELEGRAM_BOT_TOKEN=8558614844:AAE40HrWbswm3FzxBoQ6kQPaFrv9HmGq07M \
   --container-env=TELEGRAM_CHAT_ID=-4821594350 \
   --tags=amapola-betting-server \
