@@ -14,8 +14,8 @@ print(MODE)
 if MODE == "PROD":
     LOGIN_URL = "https://betamapola.com/index.php"
     MAIN_URL = "https://betamapola.com/"
-    USERNAME = "pc5761"
-    PASSWORD = "cas"
+    USERNAME = "PC8345"
+    PASSWORD = "casterstst"
     TELEGRAM_CHAT_ID = "-4821594350"
     print("🔴 RUNNING IN PRODUCTION MODE - REAL MONEY BETS (Amapola)")
 else:
