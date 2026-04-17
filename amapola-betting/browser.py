@@ -169,6 +169,95 @@ def extract_jwt_from_network_logs(driver):
 
 
 # ═══════════════════════════════════════════════════════════════
+#  wGBS EXTRACTION — read live fingerprint token from the page
+# ═══════════════════════════════════════════════════════════════
+
+def extract_wgbs(driver):
+    """
+    Extract the real wGBS fingerprint token from the live browser page.
+
+    The site sets wGBS as a JS global after login. We try a list of known
+    candidate names and also scan localStorage/sessionStorage.
+    Returns a float/number if found, or None if not found.
+    """
+    # Candidate JS expressions to probe, in priority order
+    candidates = [
+        "window.wGBS",
+        "window.GBS",
+        "window.wgbs",
+        "window._wGBS",
+        "typeof wGBS !== 'undefined' ? wGBS : undefined",
+        "typeof GBS !== 'undefined' ? GBS : undefined",
+    ]
+
+    for expr in candidates:
+        try:
+            val = driver.execute_script(f"return {expr};")
+            if val is not None:
+                try:
+                    result = float(val)
+                    print(f"✅ wGBS extracted from JS ({expr}): {result}")
+                    return result
+                except (TypeError, ValueError):
+                    pass
+        except Exception:
+            pass
+
+    # Fallback: scan localStorage for any key containing 'gbs' or 'wgbs'
+    try:
+        storage_scan = driver.execute_script("""
+            var result = null;
+            try {
+                for (var i = 0; i < localStorage.length; i++) {
+                    var key = localStorage.key(i);
+                    if (key && (key.toLowerCase().includes('gbs') || key.toLowerCase().includes('wgbs'))) {
+                        var val = parseFloat(localStorage.getItem(key));
+                        if (!isNaN(val)) { result = val; break; }
+                    }
+                }
+            } catch(e) {}
+            try {
+                for (var i = 0; i < sessionStorage.length; i++) {
+                    var key = sessionStorage.key(i);
+                    if (key && (key.toLowerCase().includes('gbs') || key.toLowerCase().includes('wgbs'))) {
+                        var val = parseFloat(sessionStorage.getItem(key));
+                        if (!isNaN(val)) { result = val; break; }
+                    }
+                }
+            } catch(e) {}
+            return result;
+        """)
+        if storage_scan is not None:
+            print(f"✅ wGBS found in storage: {storage_scan}")
+            return float(storage_scan)
+    except Exception:
+        pass
+
+    # Fallback: scan network logs for any request that sent a wGBS field
+    try:
+        logs = driver.get_log("performance")
+        for entry in logs:
+            try:
+                msg = json.loads(entry["message"])["message"]
+                if msg["method"] == "Network.requestWillBeSent":
+                    post_data = msg["params"]["request"].get("postData", "")
+                    if post_data and "wGBS" in post_data:
+                        data = json.loads(post_data)
+                        val = data.get("wGBS")
+                        if val is not None:
+                            result = float(val)
+                            print(f"✅ wGBS found in network logs: {result}")
+                            return result
+            except Exception:
+                continue
+    except Exception:
+        pass
+
+    print("⚠️ wGBS not found in page — will use None (field will be omitted)")
+    return None
+
+
+# ═══════════════════════════════════════════════════════════════
 #  LOGIN — driver stays alive forever
 # ═══════════════════════════════════════════════════════════════
 

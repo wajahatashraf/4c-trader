@@ -35,14 +35,13 @@ FAILED_BET_CHAT_ID = "-5058177587"
 
 # ── Amapola API URLs ──
 OFFERING_URL = "https://betamapola.com/sports/Api/Offering.asmx/GetSportOffering"
-SAVE_BET_URL = "/player-api/api/wager/SaveBet/"
-CONFIRM_BET_URL = "/player-api/api/wager/confirmBet/"
+ADD_TO_WAGER_URL = "https://betamapola.com/sports/Api/Betting.asmx/AddToWager"
+PROCESS_TICKET_URL = "https://betamapola.com/sports/Api/Betting.asmx/ProcessTicket"
 
 # ── Sport configs for Amapola GetSportOffering API ──
 SPORT_CONFIGS = {
     "NBA": {"sportType": "Basketball", "sportSubType": "NBA"},
     "NCAAB": {"sportType": "Basketball", "sportSubType": "College Basketball"},
-    "NBA_PROPS": {"sportType": "Basketball", "sportSubType": "Nba-Player Props"},
     "NBA_PROPS": {"sportType": "Basketball", "sportSubType": "Nba-Player Props"},
     "MLB_PROPS": {"sportType": "Baseball", "sportSubType": "Mlb-Player Props"},
     "NHL": {"sportType": "Hockey", "sportSubType": "NHL"},
