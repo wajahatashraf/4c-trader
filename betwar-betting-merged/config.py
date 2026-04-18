@@ -54,6 +54,7 @@ SPORT_VALUES = {
 
 SPORT_ALIASES = {
     "NHL": ["NHLS", "NHL-OT"],
+    "UFCMMA": ["ufc"],
 }
 
 # ── Background monitor settings ──
