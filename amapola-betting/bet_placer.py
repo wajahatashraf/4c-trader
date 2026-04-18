@@ -18,6 +18,39 @@ from telegram import send_bet_success_notification, send_bet_failure_notificatio
 #  CONTROL CODE + WAGER TYPE MAPPING
 # ═══════════════════════════════════════════════════════════════
 
+def _get_fresh_wgbs(session):
+    """
+    Get a fresh wGBS value for bet placement.
+
+    Priority:
+      1. Extract live from browser's AngularJS scope (most accurate)
+      2. Use the session-stored value from login
+      3. Generate a random fallback matching the site's formula
+    """
+    import random
+    from browser import extract_wgbs
+
+    # Method 1: Try to get fresh value from the live browser
+    if session.driver is not None:
+        try:
+            fresh_wgbs = extract_wgbs(session.driver)
+            if fresh_wgbs is not None:
+                session.wgbs_value = fresh_wgbs  # update session with fresh value
+                return fresh_wgbs
+        except Exception as e:
+            print(f"⚠️ Failed to extract fresh wGBS from browser: {e}")
+
+    # Method 2: Use session-stored value
+    if session.wgbs_value is not None:
+        return session.wgbs_value
+
+    # Method 3: Generate random fallback (matches site's Math.random() * 69 + 1)
+    fallback = random.random() * 69 + 1
+    print(f"⚠️ Generated random wGBS fallback: {fallback}")
+    session.wgbs_value = fallback
+    return fallback
+
+
 def _get_control_code(bet_type, team):
     """
     Map (bet_type, team) → ControlCode for ProcessTicket.
@@ -153,12 +186,12 @@ def place_bet(game, bet_to_place, attempt=1, max_attempts=3,
     final_line = float(actual_handicap) if actual_handicap is not None else 0
     to_win_amount = _calculate_to_win(risk_amount, final_price)
 
-    # ── Extract wGBS once — shared by both calls ──
-    wgbs_value = session.wgbs_value
+    # ── Extract wGBS — try fresh from browser, then session, then generate ──
+    wgbs_value = _get_fresh_wgbs(session)
     if wgbs_value is not None:
-        print(f"🔑 Using stored wGBS: {wgbs_value}")
+        print(f"🔑 Using wGBS: {wgbs_value}")
     else:
-        print("⚠️ wGBS not available in session — omitting from payloads")
+        print("⚠️ wGBS not available — omitting from payloads")
 
     sub_wager_type = _get_sub_wager_type(bet_type)
     chosen_team_idx = _get_chosen_team_idx(bet_type, team)
