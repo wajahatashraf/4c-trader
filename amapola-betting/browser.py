@@ -233,6 +233,18 @@ def extract_wgbs(driver):
     except Exception:
         pass
 
+    # Fallback: scan page source for wGBS assignment pattern
+    try:
+        page_source = driver.page_source
+        if page_source:
+            match = re.search(r'wGBS\s*[=:]\s*([0-9]+\.?[0-9]*)', page_source)
+            if match:
+                result = float(match.group(1))
+                print(f"✅ wGBS found in page source: {result}")
+                return result
+    except Exception:
+        pass
+
     # Fallback: scan network logs for any request that sent a wGBS field
     try:
         logs = driver.get_log("performance")
@@ -305,8 +317,27 @@ def create_driver(headless=True, max_retries=10):
                 raise RuntimeError("JWT Token not found after login!")
 
             print(f"✅ Login successful! Token: {token[:50]}...")
+
+            # ── Capture wGBS right after login while page & logs are fresh ──
+            print("[*] Extracting wGBS fingerprint...")
+            wgbs = extract_wgbs(driver)
+            if wgbs is None:
+                # Navigate to sports page and retry — JS globals may load later
+                print("[*] wGBS not found yet — navigating to main page and retrying...")
+                try:
+                    driver.get(MAIN_URL)
+                    time.sleep(3)
+                    wgbs = extract_wgbs(driver)
+                except Exception as nav_e:
+                    print(f"⚠️ Navigation retry for wGBS failed: {nav_e}")
+
+            if wgbs is not None:
+                print(f"✅ wGBS captured at login: {wgbs}")
+            else:
+                print("⚠️ wGBS not found at login — bets will omit this field")
+
             print("✅ Driver kept alive for all future API calls. (Amapola)")
-            return driver, token
+            return driver, token, wgbs
 
         except Exception as e:
             print(f"❌ Login attempt {attempt} failed: {str(e)[:100]}")

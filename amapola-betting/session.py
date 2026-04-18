@@ -22,6 +22,7 @@ _CENTRAL = pytz.timezone("America/Chicago")
 
 driver = None
 current_token = None
+wgbs_value = None
 lock = threading.Lock()
 relogin_lock = threading.Lock()
 relogin_in_progress = False
@@ -98,7 +99,7 @@ def _drain_pending_bets():
 
 def create_new_driver():
     """Quit old driver, kill zombies, create fresh driver + token."""
-    global driver, current_token
+    global driver, current_token, wgbs_value
 
     is_relogin = driver is not None
 
@@ -110,8 +111,12 @@ def create_new_driver():
         driver = None
 
     kill_zombie_chromes()
-    driver, current_token = create_driver(headless=True, max_retries=10)
+    driver, current_token, wgbs_value = create_driver(headless=True, max_retries=10)
     print("✅ Logged in — driver is live (Amapola)")
+    if wgbs_value is not None:
+        print(f"🔑 wGBS stored in session: {wgbs_value}")
+    else:
+        print("⚠️ wGBS not available — bets will omit this field")
 
     try:
         now_str = datetime.now(_CENTRAL).strftime("%Y-%m-%d %H:%M %Z")

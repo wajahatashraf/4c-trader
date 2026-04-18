@@ -6,7 +6,7 @@
 import json
 import time
 
-from browser import timed_call_api, extract_wgbs
+from browser import timed_call_api
 from config import PROCESS_TICKET_URL, ADD_TO_WAGER_URL
 from game_matcher import match_game_with_retry
 from odds import normalize_team, extract_line_data, format_odds, odds_within_tolerance
@@ -68,18 +68,6 @@ def _get_chosen_team_idx(bet_type, team):
     if team in ("home", "under"):
         return "2"
     return "1"
-
-
-def _get_wgbs(driver):
-    """
-    Get the real wGBS fingerprint from the live browser page.
-    Falls back to None — field is omitted rather than sending a fake value.
-    """
-    try:
-        return extract_wgbs(driver)
-    except Exception as e:
-        print(f"⚠️ wGBS extraction failed: {e}")
-        return None
 
 
 # ═══════════════════════════════════════════════════════════════
@@ -166,11 +154,11 @@ def place_bet(game, bet_to_place, attempt=1, max_attempts=3,
     to_win_amount = _calculate_to_win(risk_amount, final_price)
 
     # ── Extract wGBS once — shared by both calls ──
-    wgbs_value = _get_wgbs(session.driver)
+    wgbs_value = session.wgbs_value
     if wgbs_value is not None:
-        print(f"🔑 Using real wGBS: {wgbs_value}")
+        print(f"🔑 Using stored wGBS: {wgbs_value}")
     else:
-        print("⚠️ wGBS not found on page — omitting from payloads")
+        print("⚠️ wGBS not available in session — omitting from payloads")
 
     sub_wager_type = _get_sub_wager_type(bet_type)
     chosen_team_idx = _get_chosen_team_idx(bet_type, team)
