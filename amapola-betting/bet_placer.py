@@ -226,9 +226,10 @@ def place_bet(game, bet_to_place, attempt=1, max_attempts=3,
         add_d = add_resp.get("d", {})
         if not add_d.get("IsSuccess", False):
             err_msg = add_d.get("Message", "AddToWager failed")
+            session_expired = add_d.get("SessionExpired", False)
             print(f"❌ AddToWager not successful: {err_msg}")
             # If auth expired, relogin and retry the whole flow
-            if attempt < max_attempts and any(kw in err_msg.lower() for kw in ("session", "expired", "login")):
+            if attempt < max_attempts and (session_expired or any(kw in err_msg.lower() for kw in ("session", "expired", "login"))):
                 return _relogin_and_retry(game, bet_to_place, sport_name, attempt, max_attempts,
                                           start_time, is_aggregator_bet, retries_attempted=retries_attempted)
             return _fail(game, bet_to_place, f"AddToWager error: {err_msg}",
@@ -317,7 +318,14 @@ def place_bet(game, bet_to_place, attempt=1, max_attempts=3,
         pd = process_response.get("d", {})
         if not pd.get("IsSuccess", False):
             error_msg = pd.get("Message", "ProcessTicket failed")
+            pt_session_expired = pd.get("SessionExpired", False)
             print(f"❌ ProcessTicket not successful: {error_msg}")
+
+            # Session expired — relogin and retry immediately
+            if attempt < max_attempts and pt_session_expired:
+                print("🔑 ProcessTicket: SessionExpired=true — relogin and retry")
+                return _relogin_and_retry(game, bet_to_place, sport_name, attempt, max_attempts,
+                                          start_time, is_aggregator_bet, retries_attempted=retries_attempted)
 
             # "already processed" — bet likely went through, don't retry or relogin
             if "already processed" in error_msg.lower():
