@@ -456,7 +456,7 @@ def _parse_team_row(row, is_visitor=True):
     team_col = row.find("div", class_="col-4")
     if team_col:
         team_text = team_col.get_text(strip=True)
-        rot_match = re.match(r"(\d{3,5})\s+(.+?)(?:\s*$)", team_text)
+        rot_match = re.match(r"(\d{2,5})\s+(.+?)(?:\s*$)", team_text)
         if rot_match:
             data["rotation"] = int(rot_match.group(1))
             rest = rot_match.group(2)
