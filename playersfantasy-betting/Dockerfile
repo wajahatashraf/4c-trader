@@ -53,6 +53,7 @@ COPY game_matcher.py .
 COPY main.py .
 COPY monitors.py .
 COPY odds.py .
+COPY scheduler.py .
 COPY session.py .
 COPY telegram.py .
 
