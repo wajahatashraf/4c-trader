@@ -31,10 +31,10 @@ gcloud compute instances create-with-container $VM_NAME \
   --machine-type=e2-medium \
   --container-image=us-central1-docker.pkg.dev/$PROJECT_ID/$REPO_NAME/$COMMIT_SHA \
   --container-env=BET_MODE=PROD \
-  --container-env=PROD_USERNAME=pw880 \
-  --container-env=PROD_PASSWORD={rYm128t \
+  --container-env=PROD_USERNAME=Gx810 \
+  --container-env=PROD_PASSWORD=aweedz \
   --container-env=TELEGRAM_BOT_TOKEN=8558614844:AAE40HrWbswm3FzxBoQ6kQPaFrv9HmGq07M \
-  --container-env=TELEGRAM_CHAT_ID=-4945911662 \
+  --container-env=TELEGRAM_CHAT_ID=-5109728383 \
   --tags=Playersfantasy-betting-server \
   --boot-disk-size=30GB \
   --boot-disk-type=pd-balanced \

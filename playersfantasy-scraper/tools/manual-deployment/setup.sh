@@ -36,8 +36,10 @@ gcloud compute instances create-with-container $VM_NAME \
   --container-command="sleep" \
   --container-arg="infinity" \
   --container-env=BET_MODE=PROD \
-  --container-env=PROD_USERNAME=YOUR_USER \
-  --container-env=PROD_PASSWORD=YOUR_PASS \
+  --container-env=PROD_USERNAME=Gx810 \
+  --container-env=PROD_PASSWORD=aweedz \
+  --container-env=TELEGRAM_BOT_TOKEN=8558614844:AAE40HrWbswm3FzxBoQ6kQPaFrv9HmGq07M \
+  --container-env=TELEGRAM_CHAT_ID=-5109728383 \
   --tags=playersfantasy-scraper-server \
   --boot-disk-size=30GB \
   --boot-disk-type=pd-balanced \
