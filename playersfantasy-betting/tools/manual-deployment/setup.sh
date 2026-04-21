@@ -4,11 +4,11 @@ set -e
 PROJECT_ID=fourcaster-bet-montreal
 ZONE=us-central1-a
 REGION=us-central1
-VM_NAME=Playersfantasy-betting-server
-REPO_NAME=Playersfantasy-betting-server
+VM_NAME=playersfantasy-betting-server
+REPO_NAME=playersfantasy-betting-server
 COMMIT_SHA=$(git rev-parse HEAD)
 
-echo "🔧 One-time setup for Playersfantasy-betting-server"
+echo "🔧 One-time setup for playersfantasy-betting-server"
 echo "Project: $PROJECT_ID | Zone: $ZONE"
 echo ""
 
@@ -35,7 +35,7 @@ gcloud compute instances create-with-container $VM_NAME \
   --container-env=PROD_PASSWORD=aweedz \
   --container-env=TELEGRAM_BOT_TOKEN=8558614844:AAE40HrWbswm3FzxBoQ6kQPaFrv9HmGq07M \
   --container-env=TELEGRAM_CHAT_ID=-5109728383 \
-  --tags=Playersfantasy-betting-server \
+  --tags=playersfantasy-betting-server \
   --boot-disk-size=30GB \
   --boot-disk-type=pd-balanced \
   --scopes=default
@@ -43,14 +43,14 @@ echo "✅ VM '$VM_NAME' created"
 
 echo ""
 echo "🔓 Creating firewall rule for port 5013..."
-gcloud compute firewall-rules create allow-Playersfantasy-betting-server-5013 \
+gcloud compute firewall-rules create allow-playersfantasy-betting-server-5013 \
   --project=$PROJECT_ID \
   --direction=INGRESS \
   --priority=1000 \
   --network=default \
   --action=ALLOW \
   --rules=tcp:5013 \
-  --target-tags=Playersfantasy-betting-server \
+  --target-tags=playersfantasy-betting-server \
   --source-ranges=0.0.0.0/0
 echo "✅ Firewall rule created"
 
