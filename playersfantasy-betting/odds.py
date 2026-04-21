@@ -72,14 +72,15 @@ def extract_line_data(game, bet_type, team):
         )
 
     elif bet_type == "total":
-        if team == "over":
+        if team in ("over", "visitor", "away"):
             # Over is on visitor row (bet_code 2)
             total_data = visitor.get("total", {})
-        elif team == "under":
+        elif team in ("under", "home"):
             # Under is on home row (bet_code 3)
             total_data = home.get("total", {})
         else:
-            # fallback: visitor side
+            # fallback: visitor side (over)
+            print(f"[PF] ⚠️ Unknown team value '{team}' for total bet — defaulting to over")
             total_data = visitor.get("total", {})
         if not total_data:
             return None, None, None
