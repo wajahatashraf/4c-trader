@@ -55,6 +55,10 @@ def extract_line_data(game, bet_type, team):
     The checkbox "value" field (e.g. "0_6486570_5.5_-110") is the key we need
     to construct the sel= parameter for CreateWager.aspx.
 
+    Team mapping for totals (consistent with other bots):
+        - "over", "visitor", "away" → Over (visitor row, bet_code 2)
+        - "under", "home"           → Under (home row, bet_code 3)
+
     Returns: (checkbox_value, actual_handicap, actual_odds) or (None, None, None)
     """
     visitor = game.get("visitor", {})
