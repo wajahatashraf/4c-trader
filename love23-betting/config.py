@@ -11,15 +11,15 @@ MODE = os.getenv("BET_MODE", "DEV").upper()
 print(MODE)
 
 if MODE == "PROD":
-    USERNAME = "db5999"
-    PASSWORD = "paigow"
-    TELEGRAM_CHAT_ID = "-4648079496"
-    print("🔴 RUNNING IN PRODUCTION MODE - REAL MONEY BETS (Love23)")
+    USERNAME = os.getenv("PROD_USERNAME", "db5999")
+    PASSWORD = os.getenv("PROD_PASSWORD", "paigow")
+    TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "-4648079496")
+    print(f"🔴 RUNNING IN PRODUCTION MODE - REAL MONEY BETS (Love23) — user: {USERNAME}")
 else:
-    USERNAME = "test001"
-    PASSWORD = "77889900"
-    TELEGRAM_CHAT_ID = "-5256864361"
-    print("🟡 RUNNING IN DEVELOPMENT MODE - TEST BETS ONLY (Love23)")
+    USERNAME = os.getenv("DEV_USERNAME", "test001")
+    PASSWORD = os.getenv("DEV_PASSWORD", "77889900")
+    TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "-5256864361")
+    print(f"🟡 RUNNING IN DEVELOPMENT MODE - TEST BETS ONLY (Love23) — user: {USERNAME}")
 
 # ── Telegram ──
 TELEGRAM_BOT_TOKEN = os.getenv(

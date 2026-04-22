@@ -159,7 +159,6 @@ class Love23API:
             Id (str): e.g. "2658988_0_4.5_102"
             InitialPrice (int), InitialBase (float),
             BidPrice (int), BidBase (float)
-            TeaserId: null
 
         Returns the compile response dict with limits per bet.
         """

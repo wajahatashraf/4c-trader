@@ -204,7 +204,6 @@ def build_compile_bets(raw_games: list) -> list:
             bet_id = f"{gid}_{bet_type}_{base}_{price}"
             bets.append({
                 "Id": bet_id,
-                "TeaserId": None,
                 "InitialPrice": price,
                 "InitialBase": base,
                 "BidPrice": price,

@@ -67,7 +67,6 @@ def build_compile_payload(game, bet_to_place, actual_handicap, actual_odds, bet_
         "UseFreePlay": False,
         "Bets": [{
             "Id": bet_id,
-            "TeaserId": None,
             "InitialPrice": initial_price,
             "InitialBase": initial_base,
             "BidPrice": initial_price,
@@ -95,7 +94,6 @@ def build_send_payload(game, bet_to_place, actual_handicap, actual_odds, bet_typ
         "UseFreePlay": False,
         "Bets": [{
             "Id": bet_id,
-            "TeaserId": None,
             "Amount": bet_to_place["amount"],
             "InitialPrice": initial_price,
             "InitialBase": initial_base,
