@@ -36,8 +36,8 @@ gcloud compute instances create-with-container $VM_NAME \
   --container-command="sleep" \
   --container-arg="infinity" \
   --container-env=BET_MODE=PROD \
-  --container-env=LOVE23_USERNAME=db5999 \
-  --container-env=LOVE23_PASSWORD=paigow \
+  --container-env=LOVE23_USERNAME=atl123 \
+  --container-env=LOVE23_PASSWORD=123 \
   --tags=love23-scraper \
   --boot-disk-size=30GB \
   --boot-disk-type=pd-balanced \

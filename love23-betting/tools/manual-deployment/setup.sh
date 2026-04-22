@@ -31,8 +31,8 @@ gcloud compute instances create-with-container $VM_NAME \
   --machine-type=e2-medium \
   --container-image=us-central1-docker.pkg.dev/$PROJECT_ID/$REPO_NAME/$COMMIT_SHA \
   --container-env=BET_MODE=PROD \
-  --container-env=PROD_USERNAME=db5999 \
-  --container-env=PROD_PASSWORD=paigow \
+  --container-env=PROD_USERNAME=atl123 \
+  --container-env=PROD_PASSWORD=123 \
   --container-env=TELEGRAM_BOT_TOKEN=8558614844:AAE40HrWbswm3FzxBoQ6kQPaFrv9HmGq07M \
   --container-env=TELEGRAM_CHAT_ID=-4648079496 \
   --tags=love23-betting-server \

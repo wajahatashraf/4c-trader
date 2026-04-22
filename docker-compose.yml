@@ -122,7 +122,7 @@ services:
       - "5013:5013"
     environment:
       - BET_MODE=DEV
-      - DEV_USERNAME=maye
+      - DEV_USERNAME=atl123
       - DEV_PASSWORD=123
       - TELEGRAM_BOT_TOKEN=8558614844:AAE40HrWbswm3FzxBoQ6kQPaFrv9HmGq07M
       - TELEGRAM_CHAT_ID=-5256864361
@@ -139,8 +139,8 @@ services:
       - "5013:5013"
     environment:
       - BET_MODE=PROD
-      - PROD_USERNAME=db5999
-      - PROD_PASSWORD=paigow
+      - PROD_USERNAME=atl123
+      - PROD_PASSWORD=123
       - TELEGRAM_BOT_TOKEN=8558614844:AAE40HrWbswm3FzxBoQ6kQPaFrv9HmGq07M
       - TELEGRAM_CHAT_ID=-4648079496
     restart: unless-stopped
@@ -159,8 +159,8 @@ services:
     container_name: love23-scraper-bot-dev
     environment:
       BET_MODE: DEV
-      LOVE23_USERNAME: db5999
-      LOVE23_PASSWORD: paigow
+      LOVE23_USERNAME: atl123
+      LOVE23_PASSWORD: "123"
     restart: unless-stopped
     networks:
       - betting-network
@@ -172,8 +172,8 @@ services:
     container_name: love23-scraper-bot-prod
     environment:
       BET_MODE: PROD
-      LOVE23_USERNAME: db5999
-      LOVE23_PASSWORD: paigow
+      LOVE23_USERNAME: atl123
+      LOVE23_PASSWORD: "123"
     restart: unless-stopped
     networks:
       - betting-network
