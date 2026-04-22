@@ -291,6 +291,15 @@ def load_sports_page(driver):
     _cached_sports_html = driver.page_source
     _cached_sports_soup = BeautifulSoup(_cached_sports_html, "html.parser")
 
+    # Detect session expiry: if we landed on the login page instead of sports page
+    if "ctlLogin" in _cached_sports_html and "BtnSubmit" in _cached_sports_html:
+        raise RuntimeError("AUTH_EXPIRED: sports page redirected to login")
+
+    # Sanity check: if no league checkboxes at all, session is likely dead
+    all_checkboxes = _cached_sports_soup.find_all("input", {"name": re.compile(r"^lg_")})
+    if not all_checkboxes:
+        raise RuntimeError("AUTH_EXPIRED: no league checkboxes on sports page — session likely expired")
+
     _cached_aspnet_fields = {}
     for name in ("__VIEWSTATE", "__VIEWSTATEGENERATOR", "__EVENTVALIDATION"):
         el = _cached_sports_soup.find("input", {"name": name})
