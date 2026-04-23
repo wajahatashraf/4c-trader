@@ -217,6 +217,7 @@ def send_no_game_notification(payload, mismatch_data, time_taken=None):
 
     match_id = payload.get("match_id", "unknown")
     bet_to_place = payload.get("bet_to_place", {})
+    rotation = payload.get("rotation") or bet_to_place.get("rotation")
 
     bet_type = bet_to_place.get("type", "").upper()
     team = bet_to_place.get("team", "")
@@ -233,6 +234,8 @@ def send_no_game_notification(payload, mismatch_data, time_taken=None):
 
     msg = f"⚠️ <b>NO MATCH FOUND (Betwar)</b>\n"
     msg += f"Match ID: {match_id}\n"
+    if rotation is not None:
+        msg += f"Rotation: {rotation}\n"
     msg += f"Game: {team_names}\n"
 
     if bet_type == "SPREAD":

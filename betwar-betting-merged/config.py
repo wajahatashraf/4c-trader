@@ -42,17 +42,20 @@ SPORT_VALUES = {
     "1H-NBA": "9,9/0,2",
     "MLB": "7,7/0,1",
     "F5-MLB": "7,7/0,8",
+    "NHLS": "11,11/0,1",
     "NHL-OT": "15,15/0,1",
-    "atp": "485,485/0,1",
-    "wta": "487,487/0,1",
-    "ufc": "221,221/0,1",
-    "golf": "250,250/0,1"
-
+    "ATP_SINGLES": "485,485/0,1",
+    "WTA_SINGLES": "487,487/0,1",
+    "UFC": "221,221/0,1",
+    "GOLF": "250,250/0,1",
 }
 
 SPORT_ALIASES = {
     "NHL": ["NHLS", "NHL-OT"],
-    "UFCMMA": ["ufc"],
+    "UFCMMA": ["UFC"],
+    "MMA": ["UFC"],
+    "ATP": ["ATP_SINGLES"],
+    "WTA": ["WTA_SINGLES"],
 }
 
 # ── Background monitor settings ──

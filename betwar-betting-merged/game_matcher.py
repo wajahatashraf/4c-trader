@@ -83,6 +83,22 @@ def fetch_live_games(sport=None):
 #  MATCH SINGLE GAME
 # ═══════════════════════════════════════════════════════════════
 
+def _find_game_by_rotation(live_games, rotation):
+    """Scan live games for one whose sides contain the given rotation number."""
+    try:
+        rot_target = int(rotation)
+    except (TypeError, ValueError):
+        return None
+    for g in live_games.values():
+        for side in g.get("sides", []):
+            try:
+                if int(side.get("rotation")) == rot_target:
+                    return g
+            except (TypeError, ValueError):
+                continue
+    return None
+
+
 def match_game(payload, live_games):
     """Match payload to a live game. Returns (game, None) or (None, mismatches)."""
     print("🔎 Matching payload:", payload)
@@ -91,11 +107,28 @@ def match_game(payload, live_games):
     bet_to_place = payload.get("bet_to_place", {})
     is_aggregator_bet = payload.get("is_aggregator_bet", False)
 
-    game = live_games.get(match_id)
+    # Rotation fallback — accept from top-level or inside bet_to_place
+    rotation = payload.get("rotation") or bet_to_place.get("rotation")
+
+    game = live_games.get(match_id) if match_id is not None else None
+
+    if not game and rotation is not None:
+        game = _find_game_by_rotation(live_games, rotation)
+        if game:
+            match_id = game.get("matchId", match_id)
+            print(f"🔁 Resolved match via rotation {rotation} → matchId {match_id}")
+
     if not game:
-        print(f"❌ No game found with match_id: {match_id}")
+        if match_id is None and rotation is None:
+            print("❌ Neither match_id nor rotation provided")
+            return None, [{"error": "match_id or rotation required"}]
+        print(f"❌ No game found (match_id={match_id}, rotation={rotation})")
         print(f"   Available match_ids: {list(live_games.keys())[:10]}...")
-        return None, [{"error": f"match_id {match_id} not found in live data", "match_id": match_id}]
+        return None, [{
+            "error": f"match_id {match_id} / rotation {rotation} not found in live data",
+            "match_id": match_id,
+            "rotation": rotation,
+        }]
 
     sides = game["sides"]
     v = min(sides, key=lambda x: int(x["rotation"]))
@@ -189,9 +222,11 @@ def match_game_with_retry(payload, max_retries=2):
 
             last_mismatch = mismatches
 
-            match_id = payload.get("match_id")
-            if match_id in live_games:
-                last_game = live_games[match_id]
+            # Prefer the match_id that match_game resolved (handles rotation-only payloads)
+            resolved_match_id = (mismatches[0].get("match_id") if mismatches else None) \
+                or payload.get("match_id")
+            if resolved_match_id in live_games:
+                last_game = live_games[resolved_match_id]
 
             if mismatches and any("not found" in str(m.get("error", "")).lower() for m in mismatches):
                 print("❌ Game doesn't exist - returning immediately (no retries)")
