@@ -42,12 +42,13 @@ CONFIRM_BET_URL = "/player-api/api/wager/confirmBet/"
 # ── Sport IDs ──
 SPORT_IDS = {
     "NBAs": 25,
-    "NBAFinals":526,
+    "NBA-PLAYOFFS": 526,
     "NCAA": 41,
     "NCAAMM": 39,
     "NCAAA": 368,
     "NCAANIT": 372,
-    "NHL": 339,
+    "NHL-REG": 339,
+    "NHL-PLAYOFFS": 527,
     "BOXINGS": 171,
     "BOXINGFN": 170,
     "MLBS1": 1,
@@ -63,7 +64,8 @@ SPORT_IDS = {
 }
 
 SPORT_ALIASES = {
-    "NBA": ["NBAFinals", "NBAs"],
+    "NBA": ["NBA-PLAYOFFS", "NBAs"],
+    "NHL": ["NHL-REG", "NHL-PLAYOFFS"],
     "NCAAB": ["NCAA", "NCAAA", "NCAAMM", "NCAANIT"],
     "BOXING": ["BOXINGS", "BOXINGFN"],
     "MLB": ["MLBS1","MLBS", "MLBTF", "MLBSLPF", "MLBL", "MLBF"],
