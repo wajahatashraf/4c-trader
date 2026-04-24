@@ -43,6 +43,7 @@ CONFIRM_BET_URL = "/player-api/api/wager/confirmBet/"
 SPORT_IDS = {
     "NBAs": 25,
     "NBA-PLAYOFFS": 526,
+    "1H-NBA-PLAYOFFS": {"IdSport": 526, "Period": 1},
     "NCAA": 41,
     "NCAAMM": 39,
     "NCAAA": 368,
@@ -65,6 +66,7 @@ SPORT_IDS = {
 
 SPORT_ALIASES = {
     "NBA": ["NBA-PLAYOFFS", "NBAs"],
+    "1H-NBA": ["1H-NBA", "1H-NBA-PLAYOFFS"],
     "NHL": ["NHL-REG", "NHL-PLAYOFFS"],
     "NCAAB": ["NCAA", "NCAAA", "NCAAMM", "NCAANIT"],
     "BOXING": ["BOXINGS", "BOXINGFN"],
