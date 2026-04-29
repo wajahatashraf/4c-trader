@@ -111,12 +111,12 @@ def create_new_driver():
         driver = None
 
     kill_zombie_chromes()
-    driver, current_token, wgbs_value = create_driver(headless=True, max_retries=10)
+    driver, current_token = create_driver(headless=True, max_retries=10)
     print("✅ Logged in — driver is live (Amapola)")
-    if wgbs_value is not None:
-        print(f"🔑 wGBS stored in session: {wgbs_value}")
-    else:
-        print("⚠️ wGBS not available — bets will omit this field")
+    # if wgbs_value is not None:
+    #     print(f"🔑 wGBS stored in session: {wgbs_value}")
+    # else:
+    #     print("⚠️ wGBS not available — bets will omit this field")
 
     try:
         now_str = datetime.now(_CENTRAL).strftime("%Y-%m-%d %H:%M %Z")

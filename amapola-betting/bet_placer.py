@@ -6,7 +6,7 @@
 import json
 import time
 
-from browser import timed_call_api
+from browser import timed_call_api, refresh_page
 from config import PROCESS_TICKET_URL, ADD_TO_WAGER_URL
 from game_matcher import match_game_with_retry
 from odds import normalize_team, extract_line_data, format_odds, odds_within_tolerance
@@ -129,6 +129,9 @@ def place_bet(game, bet_to_place, attempt=1, max_attempts=3,
     Place a bet on Amapola via a single ProcessTicket call.
     """
     import session
+
+    # Use the current bet placement attempt as the retry count for notifications
+    retries_attempted = attempt
 
     print(f"🎯 Placing bet (attempt {attempt}/{max_attempts}) (Amapola) | Aggregator: {is_aggregator_bet}")
 
@@ -334,12 +337,41 @@ def place_bet(game, bet_to_place, attempt=1, max_attempts=3,
                              expected_vs_actual, start_time, is_aggregator_bet,
                              response=process_response, retries_attempted=retries_attempted)
 
-            # Any other error (e.g. WagerLimitTime TIMEOUT) — retry WITHOUT relogin
-            if attempt < max_attempts:
-                print(f"🔄 ProcessTicket error '{error_msg[:80]}' — retrying full flow WITHOUT relogin (attempt {attempt + 1}/{max_attempts})...")
+            # Non-retryable errors — fail immediately, no point retrying with same params
+            _non_retryable_keywords = [
+                "below minimum wager",
+                "minimum wager amount",
+                "above maximum wager",
+                "maximum wager amount",
+                "wager limit",
+                "account is inactive",
+                "account suspended",
+            ]
+            if any(kw in error_msg.lower() for kw in _non_retryable_keywords):
+                print(f"🚫 Non-retryable error: '{error_msg}' — failing immediately (no retry)")
+                return _fail(game, bet_to_place, error_msg,
+                             expected_vs_actual, start_time, is_aggregator_bet,
+                             response=process_response, retries_attempted=retries_attempted)
+
+            # Transient server errors (e.g. WagerLimitTime TIMEOUT, "refresh and retry") —
+            # just refresh the page to clear dirty wager state, no full relogin needed
+            _refresh_retryable_keywords = [
+                "wagerlimittime timeout",
+                "please refresh and retry",
+                "couldn't process your request",
+            ]
+            if attempt < max_attempts and any(kw in error_msg.lower() for kw in _refresh_retryable_keywords):
+                print(f"🔄 ProcessTicket error '{error_msg[:80]}' — refreshing page and retry (attempt {attempt + 1}/{max_attempts})...")
                 time.sleep(1)
-                return _retry_without_relogin(game, bet_to_place, sport_name, attempt, max_attempts,
-                                              start_time, is_aggregator_bet, retries_attempted=retries_attempted)
+                return _refresh_page_and_retry(game, bet_to_place, sport_name, attempt, max_attempts,
+                                               start_time, is_aggregator_bet, retries_attempted=retries_attempted)
+
+            # Any other unknown error — relogin and retry as last resort
+            if attempt < max_attempts:
+                print(f"🔄 ProcessTicket error '{error_msg[:80]}' — relogin and retry (attempt {attempt + 1}/{max_attempts})...")
+                time.sleep(1)
+                return _relogin_and_retry(game, bet_to_place, sport_name, attempt, max_attempts,
+                                          start_time, is_aggregator_bet, retries_attempted=retries_attempted)
 
             return _fail(game, bet_to_place, error_msg,
                          expected_vs_actual, start_time, is_aggregator_bet,
@@ -476,6 +508,30 @@ def _build_mismatch_error(mismatch):
     if parts:
         return "Mismatch after retry: " + ", ".join(parts)
     return "Odds/Handicap mismatch after retry"
+
+
+def _refresh_page_and_retry(game, bet_to_place, sport_name, attempt, max_attempts,
+                            start_time, is_aggregator_bet, retries_attempted=None):
+    """Refresh the page (clean GET) to clear dirty wager state, then retry the full flow."""
+    import session
+
+    print(f"🔄 Page refresh and retry (attempt {attempt + 1}/{max_attempts})")
+    with lock:
+        if session.driver is not None:
+            refresh_page(session.driver)
+        else:
+            print("⚠️ No driver for page refresh — falling back to relogin")
+            return _relogin_and_retry(game, bet_to_place, sport_name, attempt, max_attempts,
+                                      start_time, is_aggregator_bet, retries_attempted=retries_attempted)
+
+    refreshed, mismatch = _refresh_and_match(game, bet_to_place, is_aggregator_bet)
+    if refreshed:
+        return place_bet(refreshed, bet_to_place, attempt + 1, max_attempts,
+                         start_time, is_aggregator_bet, retries_attempted=retries_attempted)
+    error_msg = _build_mismatch_error(mismatch)
+    return _fail(game, bet_to_place, error_msg,
+                 start_time=start_time, is_aggregator_bet=is_aggregator_bet,
+                 retries_attempted=retries_attempted)
 
 
 def _relogin_and_retry(game, bet_to_place, sport_name, attempt, max_attempts,

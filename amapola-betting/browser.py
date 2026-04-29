@@ -310,7 +310,7 @@ def create_driver(headless=True, max_retries=10):
             print("🌐 Opening Amapola...")
             driver.get(LOGIN_URL)
             print("[*] Website opened")
-            time.sleep(2)
+            time.sleep(0.5)
 
             username_input = wait.until(
                 EC.visibility_of_element_located((By.ID, "account"))
@@ -327,7 +327,7 @@ def create_driver(headless=True, max_retries=10):
             submit_btn = driver.find_element(By.ID, "LogInAccount")
             driver.execute_script("arguments[0].click();", submit_btn)
             print("[*] Login submitted")
-            time.sleep(2)
+            time.sleep(1.5)
 
             print("[*] Extracting JWT token from network logs...")
             token = extract_jwt_from_network_logs(driver)
@@ -338,25 +338,25 @@ def create_driver(headless=True, max_retries=10):
             print(f"✅ Login successful! Token: {token[:50]}...")
 
             # ── Capture wGBS right after login while page & logs are fresh ──
-            print("[*] Extracting wGBS fingerprint...")
-            wgbs = extract_wgbs(driver)
-            if wgbs is None:
-                # Navigate to sports page and retry — JS globals may load later
-                print("[*] wGBS not found yet — navigating to main page and retrying...")
-                try:
-                    driver.get(MAIN_URL)
-                    time.sleep(3)
-                    wgbs = extract_wgbs(driver)
-                except Exception as nav_e:
-                    print(f"⚠️ Navigation retry for wGBS failed: {nav_e}")
-
-            if wgbs is not None:
-                print(f"✅ wGBS captured at login: {wgbs}")
-            else:
-                print("⚠️ wGBS not found at login — bets will omit this field")
+            # print("[*] Extracting wGBS fingerprint...")
+            # wgbs = extract_wgbs(driver)
+            # if wgbs is None:
+            #     # Navigate to sports page and retry — JS globals may load later
+            #     print("[*] wGBS not found yet — navigating to main page and retrying...")
+            #     try:
+            #         driver.get(MAIN_URL)
+            #         time.sleep(3)
+            #         wgbs = extract_wgbs(driver)
+            #     except Exception as nav_e:
+            #         print(f"⚠️ Navigation retry for wGBS failed: {nav_e}")
+            #
+            # if wgbs is not None:
+            #     print(f"✅ wGBS captured at login: {wgbs}")
+            # else:
+            #     print("⚠️ wGBS not found at login — bets will omit this field")
 
             print("✅ Driver kept alive for all future API calls. (Amapola)")
-            return driver, token, wgbs
+            return driver, token
 
         except Exception as e:
             print(f"❌ Login attempt {attempt} failed: {str(e)[:100]}")
@@ -443,6 +443,37 @@ def call_api_with_driver(driver, token, url, payload):
         raise
     except Exception as e:
         raise RuntimeError(f"AUTH_EXPIRED: driver error - {str(e)[:100]}")
+
+
+def refresh_page(driver):
+    """
+    Refresh the current page (equivalent to F5) to clear dirty server-side
+    wager state (e.g. after WagerLimitTime TIMEOUT).
+
+    If a POST resubmission alert appears ("Do you want to continue?"),
+    it is automatically accepted.
+    """
+    try:
+        print("🔄 Refreshing page (F5)...")
+        driver.refresh()
+        time.sleep(1)
+
+        # Auto-accept the POST resubmission dialog if it appears
+        try:
+            from selenium.webdriver.common.alert import Alert
+            alert = Alert(driver)
+            print(f"⚠️ Alert detected: '{alert.text[:80]}' — accepting")
+            alert.accept()
+            time.sleep(1)
+        except Exception:
+            # No alert — normal refresh, carry on
+            pass
+
+        print("✅ Page refreshed — wager session cleared")
+        return True
+    except Exception as e:
+        print(f"❌ Page refresh failed: {e}")
+        return False
 
 
 def timed_call_api(driver, token, url, payload):
