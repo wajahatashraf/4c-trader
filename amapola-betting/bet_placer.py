@@ -334,12 +334,12 @@ def place_bet(game, bet_to_place, attempt=1, max_attempts=3,
                              expected_vs_actual, start_time, is_aggregator_bet,
                              response=process_response, retries_attempted=retries_attempted)
 
-            # Any other error — retry the full AddToWager → ProcessTicket flow
+            # Any other error (e.g. WagerLimitTime TIMEOUT) — retry WITHOUT relogin
             if attempt < max_attempts:
-                print(f"🔄 ProcessTicket error '{error_msg[:80]}' — retrying full flow (attempt {attempt + 1}/{max_attempts})...")
+                print(f"🔄 ProcessTicket error '{error_msg[:80]}' — retrying full flow WITHOUT relogin (attempt {attempt + 1}/{max_attempts})...")
                 time.sleep(1)
-                return _relogin_and_retry(game, bet_to_place, sport_name, attempt, max_attempts,
-                                          start_time, is_aggregator_bet, retries_attempted=retries_attempted)
+                return _retry_without_relogin(game, bet_to_place, sport_name, attempt, max_attempts,
+                                              start_time, is_aggregator_bet, retries_attempted=retries_attempted)
 
             return _fail(game, bet_to_place, error_msg,
                          expected_vs_actual, start_time, is_aggregator_bet,
@@ -446,14 +446,36 @@ def _fail(game, bet_to_place, error_msg, expected_vs_actual=None,
 
 
 def _refresh_and_match(game, bet_to_place, is_aggregator_bet):
-    """Re-fetch live games and run match_game_with_retry. Returns matched game or None."""
+    """Re-fetch live games and run match_game_with_retry. Returns (matched_game, mismatch_info)."""
     payload = {
         "match_id": game.get("GameNum"),
         "bet_to_place": bet_to_place,
         "is_aggregator_bet": is_aggregator_bet,
     }
-    matched, _, _ = match_game_with_retry(payload, max_retries=1)
-    return matched
+    matched, mismatch, _ = match_game_with_retry(payload, max_retries=1)
+    return matched, mismatch
+
+
+def _build_mismatch_error(mismatch):
+    """Build a descriptive error message from mismatch data."""
+    if not mismatch:
+        return "Game not found after retry"
+
+    m = mismatch[0]
+    # If it's a "not found" error, say so
+    if "not found" in str(m.get("error", "")).lower():
+        return "Game not found in live data after retry"
+
+    # Otherwise it's an odds/handicap mismatch — build a descriptive message
+    parts = []
+    if not m.get("handicap_match", True):
+        parts.append(f"Handicap changed: {m.get('expected_handicap')} → {m.get('actual_handicap')}")
+    if not m.get("odds_exact", True) and not m.get("odds_better", False):
+        parts.append(f"Odds worsened: {format_odds(m.get('expected_odds'))} → {format_odds(m.get('actual_odds'))}")
+
+    if parts:
+        return "Mismatch after retry: " + ", ".join(parts)
+    return "Odds/Handicap mismatch after retry"
 
 
 def _relogin_and_retry(game, bet_to_place, sport_name, attempt, max_attempts,
@@ -461,10 +483,25 @@ def _relogin_and_retry(game, bet_to_place, sport_name, attempt, max_attempts,
     print(f"🔄 Relogin and retry (attempt {attempt + 1}/{max_attempts})")
     relogin()
     time.sleep(1.5)
-    refreshed = _refresh_and_match(game, bet_to_place, is_aggregator_bet)
+    refreshed, mismatch = _refresh_and_match(game, bet_to_place, is_aggregator_bet)
     if refreshed:
         return place_bet(refreshed, bet_to_place, attempt + 1, max_attempts,
                          start_time, is_aggregator_bet, retries_attempted=retries_attempted)
-    return _fail(game, bet_to_place, "Game not found after relogin",
+    error_msg = _build_mismatch_error(mismatch)
+    return _fail(game, bet_to_place, error_msg,
+                 start_time=start_time, is_aggregator_bet=is_aggregator_bet,
+                 retries_attempted=retries_attempted)
+
+
+def _retry_without_relogin(game, bet_to_place, sport_name, attempt, max_attempts,
+                           start_time, is_aggregator_bet, retries_attempted=None):
+    """Retry the full AddToWager → ProcessTicket flow without relogin (for non-session errors)."""
+    print(f"🔄 Retry without relogin (attempt {attempt + 1}/{max_attempts})")
+    refreshed, mismatch = _refresh_and_match(game, bet_to_place, is_aggregator_bet)
+    if refreshed:
+        return place_bet(refreshed, bet_to_place, attempt + 1, max_attempts,
+                         start_time, is_aggregator_bet, retries_attempted=retries_attempted)
+    error_msg = _build_mismatch_error(mismatch)
+    return _fail(game, bet_to_place, error_msg,
                  start_time=start_time, is_aggregator_bet=is_aggregator_bet,
                  retries_attempted=retries_attempted)
