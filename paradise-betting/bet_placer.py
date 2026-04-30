@@ -191,15 +191,41 @@ def place_bet(game, bet_to_place, attempt=1, max_attempts=3,
                              expected_vs_actual, start_time, is_aggregator_bet,
                              retries_attempted=retries_attempted)
 
-            # If line changed, update wager ID for SaveBet
+            # If line changed, validate new odds before updating wager ID for SaveBet
             if add_line_changes:
                 print(f"⚠️ AddBet line change: {add_line_changes}")
                 for lc in add_line_changes:
                     new_id = lc.get("Id")
                     if new_id:
-                        wager_id = new_id
-                        bet_detail["Wagers"][0]["Id"] = new_id
-                        print(f"    → Updated wager ID to {new_id}")
+                        new_line_odds = _extract_odds_from_wager_id(new_id)
+                        new_line_hcap = _extract_handicap_from_wager_id(new_id)
+                        print(f"    → New ID: {new_id} | Parsed odds: {format_odds(new_line_odds)} | Parsed handicap: {new_line_hcap}")
+
+                        new_odds_ok = _are_odds_acceptable(expected_odds, new_line_odds, is_aggregator_bet)
+                        new_hcap_ok = True if expected_handicap is None else (
+                            abs(float(new_line_hcap) - float(expected_handicap)) < 0.01
+                            if new_line_hcap is not None else False
+                        )
+
+                        if new_odds_ok and new_hcap_ok:
+                            wager_id = new_id
+                            bet_detail["Wagers"][0]["Id"] = new_id
+                            if new_line_odds is not None:
+                                actual_odds = new_line_odds
+                                expected_vs_actual["actual_odds"] = new_line_odds
+                            if new_line_hcap is not None:
+                                expected_vs_actual["actual_handicap"] = new_line_hcap
+                            print(f"    ✅ AddBet line change accepted — proceeding with new ID")
+                        else:
+                            reason = []
+                            if not new_odds_ok:
+                                reason.append(f"odds {format_odds(expected_odds)} → {format_odds(new_line_odds)} not acceptable")
+                            if not new_hcap_ok:
+                                reason.append(f"handicap {expected_handicap} → {new_line_hcap} mismatch")
+                            print(f"    ❌ AddBet line change rejected: {', '.join(reason)}")
+                            return _fail(game, bet_to_place, f"AddBet line changed, {', '.join(reason)}",
+                                         expected_vs_actual, start_time, is_aggregator_bet,
+                                         retries_attempted=retries_attempted)
 
     except Exception as e:
         print(f"❌ AddBet response parse error: {e}")
@@ -323,21 +349,117 @@ def place_bet(game, bet_to_place, attempt=1, max_attempts=3,
                                               retries_attempted=retries_attempted)
                 return error_result
 
-            # Line changes
+            # Line changes — accept new line directly if odds are acceptable
             if line_changes:
                 print(f"⚠️ Line changed: {line_changes}")
-                if attempt < max_attempts:
-                    time.sleep(0.5)
-                    refreshed = _refresh_and_match(game, bet_to_place, is_aggregator_bet)
-                    if refreshed:
-                        return place_bet(refreshed, bet_to_place, attempt + 1, max_attempts,
-                                         start_time, is_aggregator_bet, retries_attempted=retries_attempted)
-                error_result = {"success": False, "error": f"Line changed: {line_changes}", "response": save_response}
-                time_taken = time.time() - start_time if start_time else None
-                send_bet_failure_notification(game, bet_to_place, error_result, expected_vs_actual,
-                                              time_taken=time_taken, is_aggregator_bet=is_aggregator_bet,
-                                              retries_attempted=retries_attempted)
-                return error_result
+                new_id = line_changes[0].get("Id") if line_changes else None
+
+                if new_id:
+                    new_line_odds = _extract_odds_from_wager_id(new_id)
+                    new_line_handicap = _extract_handicap_from_wager_id(new_id)
+
+                    print(f"    → New ID: {new_id} | Parsed odds: {format_odds(new_line_odds)} | Parsed handicap: {new_line_handicap}")
+
+                    # Check if the new line is acceptable
+                    new_odds_ok = _are_odds_acceptable(expected_odds, new_line_odds, is_aggregator_bet)
+                    new_hcap_ok = True if expected_handicap is None else (
+                        abs(float(new_line_handicap) - float(expected_handicap)) < 0.01
+                        if new_line_handicap is not None else False
+                    )
+
+                    if new_odds_ok and new_hcap_ok:
+                        print(f"    ✅ New line acceptable (odds {format_odds(expected_odds)} → {format_odds(new_line_odds)}) — re-submitting SaveBet with new ID")
+
+                        # Update wager ID and re-submit SaveBet directly
+                        wager_id = new_id
+                        bet_detail["Wagers"][0]["Id"] = new_id
+                        save_bet_payload["Details"] = [bet_detail]
+
+                        # Update expected_vs_actual for notifications
+                        if new_line_odds is not None:
+                            expected_vs_actual["actual_odds"] = new_line_odds
+                        if new_line_handicap is not None:
+                            expected_vs_actual["actual_handicap"] = new_line_handicap
+
+                        try:
+                            with lock:
+                                _, raw_response2, _ = timed_call_api(session.driver, session.current_token,
+                                                                      SAVE_BET_URL, save_bet_payload)
+                            save_response = json.loads(raw_response2)
+                            print(f"📋 SaveBet re-submit response: {json.dumps(save_response)[:500]}")
+
+                            # Check for errors on re-submit
+                            rebets = save_response.get("Bets", [])
+                            if rebets:
+                                re_errs = rebets[0].get("Errors", {})
+                                re_bet_errs = re_errs.get("Bet", [])
+                                re_item_errs = re_errs.get("Items", [])
+                                re_line_changes = re_errs.get("LineChanges", [])
+
+                                if re_bet_errs or re_item_errs:
+                                    all_re_errors = re_bet_errs + re_item_errs
+                                    re_err_msg = "; ".join(str(e) for e in all_re_errors)
+                                    print(f"❌ SaveBet re-submit errors: {re_err_msg}")
+                                    return _fail(game, bet_to_place, f"SaveBet re-submit error: {re_err_msg}",
+                                                 expected_vs_actual, start_time, is_aggregator_bet,
+                                                 retries_attempted=retries_attempted)
+
+                                if re_line_changes:
+                                    # Line changed again — fall through to full refresh
+                                    print(f"⚠️ Line changed again on re-submit: {re_line_changes} — falling through to full refresh")
+                                    if attempt < max_attempts:
+                                        time.sleep(0.5)
+                                        refreshed = _refresh_and_match(game, bet_to_place, is_aggregator_bet)
+                                        if refreshed:
+                                            return place_bet(refreshed, bet_to_place, attempt + 1, max_attempts,
+                                                             start_time, is_aggregator_bet, retries_attempted=retries_attempted)
+                                    error_result = {"success": False, "error": f"Line changed twice: {re_line_changes}", "response": save_response}
+                                    time_taken = time.time() - start_time if start_time else None
+                                    send_bet_failure_notification(game, bet_to_place, error_result, expected_vs_actual,
+                                                                  time_taken=time_taken, is_aggregator_bet=is_aggregator_bet,
+                                                                  retries_attempted=retries_attempted)
+                                    return error_result
+
+                            # Re-submit succeeded — continue to TicketNumber extraction below
+                            # (fall through to the ticket_number logic)
+
+                        except RuntimeError as e:
+                            err = str(e)
+                            print(f"❌ SaveBet re-submit API failed: {err}")
+                            if attempt < max_attempts and ("AUTH_EXPIRED" in err or "SERVER_500" in err):
+                                return _relogin_and_retry(game, bet_to_place, sport_name, attempt, max_attempts,
+                                                          start_time, is_aggregator_bet, retries_attempted=retries_attempted)
+                            return _fail(game, bet_to_place, f"SaveBet re-submit error: {err}",
+                                         expected_vs_actual, start_time, is_aggregator_bet,
+                                         retries_attempted=retries_attempted)
+                    else:
+                        # New odds not acceptable — fail immediately
+                        reason = []
+                        if not new_odds_ok:
+                            reason.append(f"odds {format_odds(expected_odds)} → {format_odds(new_line_odds)} not acceptable")
+                        if not new_hcap_ok:
+                            reason.append(f"handicap {expected_handicap} → {new_line_handicap} mismatch")
+                        print(f"    ❌ New line rejected: {', '.join(reason)}")
+                        error_result = {"success": False, "error": f"Line changed, {', '.join(reason)}", "response": save_response}
+                        time_taken = time.time() - start_time if start_time else None
+                        send_bet_failure_notification(game, bet_to_place, error_result, expected_vs_actual,
+                                                      time_taken=time_taken, is_aggregator_bet=is_aggregator_bet,
+                                                      retries_attempted=retries_attempted)
+                        return error_result
+                else:
+                    # No new ID in line change — fall back to full refresh
+                    if attempt < max_attempts:
+                        time.sleep(0.5)
+                        refreshed = _refresh_and_match(game, bet_to_place, is_aggregator_bet)
+                        if refreshed:
+                            return place_bet(refreshed, bet_to_place, attempt + 1, max_attempts,
+                                             start_time, is_aggregator_bet, retries_attempted=retries_attempted)
+                    error_result = {"success": False, "error": f"Line changed (no new ID): {line_changes}", "response": save_response}
+                    time_taken = time.time() - start_time if start_time else None
+                    send_bet_failure_notification(game, bet_to_place, error_result, expected_vs_actual,
+                                                  time_taken=time_taken, is_aggregator_bet=is_aggregator_bet,
+                                                  retries_attempted=retries_attempted)
+                    return error_result
 
         # ── Get TicketNumber (with DelayKey retries) ──
         ticket_number, save_response = _get_ticket_number(save_response, save_bet_payload, session)
@@ -406,6 +528,43 @@ def place_bet(game, bet_to_place, attempt=1, max_attempts=3,
 # ═══════════════════════════════════════════════════════════════
 #  PRIVATE HELPERS
 # ═══════════════════════════════════════════════════════════════
+
+def _extract_odds_from_wager_id(wager_id):
+    """
+    Extract odds from a wager ID string.
+    Format: {sportId}_{gameId}_{handicap}_{odds}_{...}
+    Example: '2_601103910_0_175_0_0_0' → 175
+             '1_600964253_7.5_-112_0_0_0' → -112
+    Returns int or None.
+    """
+    if not wager_id:
+        return None
+    try:
+        parts = str(wager_id).split("_")
+        if len(parts) >= 4:
+            return int(parts[3])
+    except (ValueError, IndexError):
+        pass
+    return None
+
+
+def _extract_handicap_from_wager_id(wager_id):
+    """
+    Extract handicap from a wager ID string.
+    Format: {sportId}_{gameId}_{handicap}_{odds}_{...}
+    Example: '1_600964253_7.5_-110_0_0_0' → 7.5
+             '2_601103910_0_175_0_0_0' → 0.0
+    Returns float or None.
+    """
+    if not wager_id:
+        return None
+    try:
+        parts = str(wager_id).split("_")
+        if len(parts) >= 3:
+            return float(parts[2])
+    except (ValueError, IndexError):
+        pass
+    return None
 
 def _are_odds_acceptable(expected, actual, is_aggregator):
     """Check if actual odds are acceptable vs expected."""
