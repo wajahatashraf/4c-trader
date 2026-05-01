@@ -349,7 +349,7 @@ def place_bet(game, bet_to_place, attempt=1, max_attempts=3,
                                               retries_attempted=retries_attempted)
                 return error_result
 
-            # Line changes — accept new line directly if odds are acceptable
+            # Line changes — check if new line is acceptable, then re-do AddBet → SaveBet
             if line_changes:
                 print(f"⚠️ Line changed: {line_changes}")
                 new_id = line_changes[0].get("Id") if line_changes else None
@@ -368,23 +368,93 @@ def place_bet(game, bet_to_place, attempt=1, max_attempts=3,
                     )
 
                     if new_odds_ok and new_hcap_ok:
-                        print(f"    ✅ New line acceptable (odds {format_odds(expected_odds)} → {format_odds(new_line_odds)}) — re-submitting SaveBet with new ID")
+                        print(f"    ✅ New line acceptable (odds {format_odds(expected_odds)} → {format_odds(new_line_odds)}) — re-doing AddBet → SaveBet with new ID")
 
-                        # Update wager ID and re-submit SaveBet directly
+                        # Update wager ID for the full AddBet → SaveBet retry
                         wager_id = new_id
                         bet_detail["Wagers"][0]["Id"] = new_id
-                        save_bet_payload["Details"] = [bet_detail]
 
                         # Update expected_vs_actual for notifications
                         if new_line_odds is not None:
                             expected_vs_actual["actual_odds"] = new_line_odds
+                            odds_changed = (expected_odds is not None and int(expected_odds) != int(new_line_odds))
                         if new_line_handicap is not None:
                             expected_vs_actual["actual_handicap"] = new_line_handicap
 
+                        # ── Re-do STEP 1: AddBet with new ID ──
+                        try:
+                            re_add_payload = [bet_detail]
+                            with lock:
+                                _, re_add_raw, re_add_dur = timed_call_api(
+                                    session.driver, session.current_token,
+                                    ADD_BET_URL, re_add_payload)
+                            re_add_response = json.loads(re_add_raw)
+                            print(f"📋 AddBet re-submit response ({re_add_dur:.2f}s): {json.dumps(re_add_response)[:500]}")
+
+                            # Check AddBet re-submit for errors
+                            re_add_bets = re_add_response.get("Bets", [])
+                            if re_add_bets:
+                                re_add_errs = re_add_bets[0].get("Errors", {})
+                                re_add_bet_errs = re_add_errs.get("Bet", [])
+                                re_add_item_errs = re_add_errs.get("Items", [])
+                                re_add_line_changes = re_add_errs.get("LineChanges", [])
+
+                                if re_add_bet_errs or re_add_item_errs:
+                                    all_re_add_errors = re_add_bet_errs + re_add_item_errs
+                                    re_add_err_msg = "; ".join(str(e) for e in all_re_add_errors)
+                                    print(f"❌ AddBet re-submit errors: {re_add_err_msg}")
+                                    return _fail(game, bet_to_place, f"AddBet re-submit error: {re_add_err_msg}",
+                                                 expected_vs_actual, start_time, is_aggregator_bet,
+                                                 retries_attempted=retries_attempted)
+
+                                # If AddBet re-submit also has line changes, update ID again
+                                if re_add_line_changes:
+                                    print(f"⚠️ AddBet re-submit line change: {re_add_line_changes}")
+                                    for lc2 in re_add_line_changes:
+                                        lc2_id = lc2.get("Id")
+                                        if lc2_id:
+                                            lc2_odds = _extract_odds_from_wager_id(lc2_id)
+                                            lc2_hcap = _extract_handicap_from_wager_id(lc2_id)
+                                            lc2_odds_ok = _are_odds_acceptable(expected_odds, lc2_odds, is_aggregator_bet)
+                                            lc2_hcap_ok = True if expected_handicap is None else (
+                                                abs(float(lc2_hcap) - float(expected_handicap)) < 0.01
+                                                if lc2_hcap is not None else False
+                                            )
+                                            if lc2_odds_ok and lc2_hcap_ok:
+                                                wager_id = lc2_id
+                                                bet_detail["Wagers"][0]["Id"] = lc2_id
+                                                if lc2_odds is not None:
+                                                    expected_vs_actual["actual_odds"] = lc2_odds
+                                                print(f"    ✅ AddBet re-submit line change accepted: {lc2_id}")
+                                            else:
+                                                print(f"    ❌ AddBet re-submit line change rejected — too many shifts")
+                                                return _fail(game, bet_to_place,
+                                                             f"Line changed multiple times, final odds not acceptable",
+                                                             expected_vs_actual, start_time, is_aggregator_bet,
+                                                             retries_attempted=retries_attempted)
+
+                        except RuntimeError as e:
+                            err = str(e)
+                            print(f"❌ AddBet re-submit API failed: {err}")
+                            if attempt < max_attempts and ("AUTH_EXPIRED" in err or "SERVER_500" in err):
+                                return _relogin_and_retry(game, bet_to_place, sport_name, attempt, max_attempts,
+                                                          start_time, is_aggregator_bet, retries_attempted=retries_attempted)
+                            return _fail(game, bet_to_place, f"AddBet re-submit error: {err}",
+                                         expected_vs_actual, start_time, is_aggregator_bet,
+                                         retries_attempted=retries_attempted)
+                        except Exception as e:
+                            print(f"❌ AddBet re-submit parse error: {e}")
+                            return _fail(game, bet_to_place, f"AddBet re-submit parse error: {e}",
+                                         expected_vs_actual, start_time, is_aggregator_bet,
+                                         retries_attempted=retries_attempted)
+
+                        # ── Re-do STEP 2: SaveBet with new ID ──
+                        save_bet_payload["Details"] = [bet_detail]
                         try:
                             with lock:
-                                _, raw_response2, _ = timed_call_api(session.driver, session.current_token,
-                                                                      SAVE_BET_URL, save_bet_payload)
+                                _, raw_response2, _ = timed_call_api(
+                                    session.driver, session.current_token,
+                                    SAVE_BET_URL, save_bet_payload)
                             save_response = json.loads(raw_response2)
                             print(f"📋 SaveBet re-submit response: {json.dumps(save_response)[:500]}")
 
@@ -405,23 +475,16 @@ def place_bet(game, bet_to_place, attempt=1, max_attempts=3,
                                                  retries_attempted=retries_attempted)
 
                                 if re_line_changes:
-                                    # Line changed again — fall through to full refresh
-                                    print(f"⚠️ Line changed again on re-submit: {re_line_changes} — falling through to full refresh")
-                                    if attempt < max_attempts:
-                                        time.sleep(0.5)
-                                        refreshed = _refresh_and_match(game, bet_to_place, is_aggregator_bet)
-                                        if refreshed:
-                                            return place_bet(refreshed, bet_to_place, attempt + 1, max_attempts,
-                                                             start_time, is_aggregator_bet, retries_attempted=retries_attempted)
-                                    error_result = {"success": False, "error": f"Line changed twice: {re_line_changes}", "response": save_response}
+                                    # Line changed again on SaveBet — give up
+                                    print(f"⚠️ Line changed again on SaveBet re-submit: {re_line_changes}")
+                                    error_result = {"success": False, "error": f"Line changed multiple times: {re_line_changes}", "response": save_response}
                                     time_taken = time.time() - start_time if start_time else None
                                     send_bet_failure_notification(game, bet_to_place, error_result, expected_vs_actual,
                                                                   time_taken=time_taken, is_aggregator_bet=is_aggregator_bet,
                                                                   retries_attempted=retries_attempted)
                                     return error_result
 
-                            # Re-submit succeeded — continue to TicketNumber extraction below
-                            # (fall through to the ticket_number logic)
+                            # Re-submit succeeded — fall through to TicketNumber extraction below
 
                         except RuntimeError as e:
                             err = str(e)
