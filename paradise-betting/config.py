@@ -44,6 +44,8 @@ SPORT_IDS = {
     "NBAs": 25,
     "NBA-PLAYOFFS": 526,
     "1H-NBA-PLAYOFFS": {"IdSport": 526, "Period": 1},
+    "WNBAs": 51,
+    "1H-WNBA": {"IdSport": 51, "Period": 1},
     "NCAA": 41,
     "NCAAMM": 39,
     "NCAAA": 368,
@@ -67,6 +69,7 @@ SPORT_IDS = {
 SPORT_ALIASES = {
     "NBA": ["NBA-PLAYOFFS", "NBAs"],
     "1H-NBA": ["1H-NBA", "1H-NBA-PLAYOFFS"],
+    "WNBA": ["WNBAs"],
     "NHL": ["NHL-REG", "NHL-PLAYOFFS"],
     "NCAAB": ["NCAA", "NCAAA", "NCAAMM", "NCAANIT"],
     "BOXING": ["BOXINGS", "BOXINGFN"],
