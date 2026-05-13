@@ -160,13 +160,41 @@ def place_bet(game, bet_to_place, attempt=1, max_attempts=2,
                 limit_message = first["message"]
                 print("⚠️ Wager limit: " + str(limit_message))
 
-                wager_limit_match = re.search(r'\$(\d+(?:\.\d+)?)', limit_message)
+                # Betwar uses a few formats for limit messages:
+                #   "$3000 max bet"            (dollar-sign prefix)
+                #   "Limit = 1000 until ..."   (no $; "Limit = N")
+                #   "Limit: 500"               (colon-separated)
+                # Match any of them.
+                wager_limit_match = re.search(
+                    r'(?:\$|Limit\s*[:=]\s*)(\d+(?:\.\d+)?)',
+                    limit_message,
+                    re.IGNORECASE,
+                )
                 original_amount = bet_to_place.get("amount", 0)
 
                 if wager_limit_match and attempt < max_attempts:
                     wager_limit = float(wager_limit_match.group(1))
-                    reduced_amount = wager_limit - 100
+                    # Retry at the exact limit (Betwar's stated max, not a buffered amount).
+                    reduced_amount = wager_limit
                     print(f"💡 Wager limit is ${wager_limit:.0f} — retrying with ${reduced_amount:.2f}")
+
+                    # Notify the chat that we hit the limit and are retrying smaller.
+                    matchup = (
+                        f"{game.get('sides', [{}])[0].get('name', '?')} @ "
+                        f"{game.get('sides', [{}])[1].get('name', '?')}"
+                        if len(game.get("sides", [])) >= 2 else "?"
+                    )
+                    try:
+                        send_telegram_message(
+                            f"⚠️ <b>Wager limit hit (Betwar)</b>\n"
+                            f"Match ID: {game.get('matchId', 'unknown')}\n"
+                            f"Game: {matchup}\n"
+                            f"Limit: ${wager_limit:.0f}\n"
+                            f"Original: ${float(original_amount):.0f}\n"
+                            f"Retrying with: ${reduced_amount:.0f}"
+                        )
+                    except Exception as e:
+                        print(f"⚠️ Failed to send wager-limit Telegram: {e}")
 
                     reduced_bet = dict(bet_to_place)
                     reduced_bet["amount"] = reduced_amount
