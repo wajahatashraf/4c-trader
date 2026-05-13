@@ -50,12 +50,24 @@ SKIP_DURATION = 5
 SPORT_FETCH_DELAY_MIN = 10
 SPORT_FETCH_DELAY_MAX = 20
 
+# Stuck-session recovery: if SERVER_500s persist (which happens when Betwar's
+# rotating token gets invalidated and our cached token never refreshes,
+# because we only update it on successful responses), force a fresh login
+# to break out of the death spiral. The cooldown prevents rapid relogin
+# loops if Betwar itself is having a real outage.
+CONSECUTIVE_500_RELOGIN_THRESHOLD = 10   # ~one full iteration of all sports failing
+RELOGIN_COOLDOWN_SECONDS = 60            # min seconds between forced relogins
+
 CST = pytz.timezone("US/Central")
 NCAA_LIMIT_CAP = 500
 UFC_LIMIT_CAP = 1000
 
 sport_skip_state = {s: {"empty_count": 0, "skip_remaining": 0} for s in SPORT_VALUES}
 scraper_running = False
+
+# Module-level recovery state (single scraper thread, so no lock needed)
+_consecutive_500_count = 0
+_last_forced_relogin_monotonic = 0.0
 
 
 def _parse_header_date(date_str: str):
@@ -158,6 +170,8 @@ def _process_one_sport(sport_name, value, state_manager, api_queue):
         print(f"⏭️  {sport_name}: skipped (recheck in {state['skip_remaining']} iterations)")
         return 0, 0
 
+    global _consecutive_500_count, _last_forced_relogin_monotonic
+
     try:
         resp_data, duration = _fetch_sport(sport_name, value)
     except Exception as e:
@@ -165,25 +179,64 @@ def _process_one_sport(sport_name, value, state_manager, api_queue):
         print(f"❌ Scraper fetch {sport_name}: {err[:120]}")
 
         # AUTH_EXPIRED → relogin (session is actually bad).
-        # SERVER_500 / anything else → upstream issue, do NOT relogin
-        # (it doesn't help and just hammers Betwar's login endpoint).
+        # SERVER_500 → usually a transient upstream NullReferenceException,
+        # so don't relogin on every one. BUT if they pile up
+        # (CONSECUTIVE_500_RELOGIN_THRESHOLD in a row), it almost always
+        # means our rotating token is stale and the session is stuck —
+        # in which case a forced relogin is the only way to recover.
         if "AUTH_EXPIRED" in err:
             gen = session.get_driver_generation()
             session.relogin(failed_generation=gen)
         elif "SERVER_500" in err:
+            _consecutive_500_count += 1
             now_str = datetime.now(CST).strftime("%Y-%m-%d %H:%M %Z")
             send_telegram_debounced(
-                key="betwar_server_500",
+                key=f"betwar_server_500:{sport_name}",
                 message=(
                     f"⚠️ <b>Betwar SERVER_500 (Betwar)</b>\n"
                     f"🕐 Time: {now_str}\n"
                     f"Sport: {sport_name}\n"
                     f"Error: {err[:300]}\n"
-                    f"(scraper continuing — relogin suppressed)"
+                    f"Consecutive 500s: {_consecutive_500_count}\n"
+                    f"(will force relogin at "
+                    f"{CONSECUTIVE_500_RELOGIN_THRESHOLD} consecutive failures)"
                 ),
                 min_interval_seconds=900,
             )
+
+            if _consecutive_500_count >= CONSECUTIVE_500_RELOGIN_THRESHOLD:
+                now_mono = time.monotonic()
+                since_last = now_mono - _last_forced_relogin_monotonic
+                if since_last >= RELOGIN_COOLDOWN_SECONDS:
+                    print(
+                        f"🚨 {_consecutive_500_count} consecutive SERVER_500s — "
+                        f"forcing relogin to refresh stale session/token"
+                    )
+                    send_telegram_debounced(
+                        key="betwar_stuck_session_relogin",
+                        message=(
+                            f"🚨 <b>Betwar session stuck (Betwar)</b>\n"
+                            f"🕐 Time: {now_str}\n"
+                            f"{_consecutive_500_count} consecutive SERVER_500s — "
+                            f"forcing a relogin to recover."
+                        ),
+                        min_interval_seconds=900,
+                    )
+                    _last_forced_relogin_monotonic = now_mono
+                    gen = session.get_driver_generation()
+                    session.relogin(failed_generation=gen)
+                else:
+                    secs_left = int(RELOGIN_COOLDOWN_SECONDS - since_last)
+                    print(
+                        f"⏳ Stuck-session relogin on cooldown "
+                        f"({secs_left}s left, count={_consecutive_500_count})"
+                    )
         raise
+
+    # Successful fetch — reset the stuck-session counter.
+    if _consecutive_500_count > 0:
+        print(f"✅ Recovered after {_consecutive_500_count} consecutive 500s")
+        _consecutive_500_count = 0
 
     games = _process_response(sport_name, resp_data) if resp_data else {}
     print(f"⚡ {sport_name}: {len(games)} games in {duration:.3f}s")
