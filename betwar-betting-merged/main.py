@@ -36,8 +36,20 @@ def api_place_bet():
     if not payload:
         return jsonify({"error": "No payload provided"}), 400
 
+    bet_to_place = payload.get("bet_to_place", {}) or {}
     tx_id = payload.get("tx_id")
+    print(
+        f"📥 Bet request: sport={bet_to_place.get('sport_name')} "
+        f"type={bet_to_place.get('type')} team={bet_to_place.get('team')} "
+        f"amount=${bet_to_place.get('amount')} "
+        f"odds={bet_to_place.get('odds') or bet_to_place.get('oddds')} "
+        f"handicap={bet_to_place.get('handicap')} "
+        f"match_id={payload.get('match_id')} tx_id={tx_id} "
+        f"agg={payload.get('is_aggregator_bet', False)}"
+    )
+
     if tx_id is not None and tx_id in session.already_processed_txids:
+        print(f"⏭️  Duplicate tx_id {tx_id} — already processed, returning 200")
         return jsonify({"success": False, "message": f"tx_id {tx_id} already processed"}), 200
 
     with session.bet_lock:

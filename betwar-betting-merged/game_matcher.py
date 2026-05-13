@@ -71,7 +71,7 @@ def fetch_live_games(sport=None):
             except RuntimeError as e:
                 err = str(e)
                 if "SERVER_500" in err or "AUTH_EXPIRED" in err:
-                    print(f"❌ Fetch error: {err} - will relogin")
+                    print(f"❌ Fetch error: {err} — caller will handle retry/relogin")
                     raise
                 print(f"⚠️ Error fetching {sport_name}: {err}")
 
@@ -196,14 +196,23 @@ def match_game(payload, live_games):
 #  MATCH WITH RETRIES
 # ═══════════════════════════════════════════════════════════════
 
-def match_game_with_retry(payload, max_retries=2):
+def match_game_with_retry(payload, max_retries=3):
     """
     Fetch fresh data and try to match the game.
-    ONLY retries on odds mismatch (refetch without relogin).
+    Retries on odds mismatch (refetch without relogin).
     Returns immediately if game not found.
+
+    Error handling:
+        - AUTH_EXPIRED → relogin immediately (session is genuinely bad).
+        - SERVER_500 → fast retry on the first occurrence (no relogin),
+          since these are usually transient NullReferenceExceptions on
+          Betwar's side that resolve on their own. If we see a SECOND
+          SERVER_500 in the same bet attempt, fall back to a relogin
+          as a last-ditch attempt before giving up.
     """
     last_mismatch = None
     last_game = None
+    server_500_count = 0
 
     sport_name = payload.get("bet_to_place", {}).get("sport_name")
     if sport_name:
@@ -259,10 +268,21 @@ def match_game_with_retry(payload, max_retries=2):
 
         except RuntimeError as e:
             err = str(e)
-            if "AUTH_EXPIRED" in err or "SERVER_500" in err:
-                print(f"⚠️ Auth/Server error: {err} → relogin")
+            if "AUTH_EXPIRED" in err:
+                print(f"⚠️ AUTH_EXPIRED → relogin")
                 relogin(failed_generation=gen_before)
                 time.sleep(2)
+            elif "SERVER_500" in err:
+                server_500_count += 1
+                if server_500_count >= 2:
+                    # Persistent 500 — relogin as a last-ditch effort.
+                    print(f"⚠️ SERVER_500 persisting ({server_500_count}x) → relogin before retry")
+                    relogin(failed_generation=gen_before)
+                    time.sleep(2)
+                else:
+                    # Single transient 500 — quick retry without burning a relogin.
+                    print(f"⚠️ SERVER_500 (count={server_500_count}) → quick retry (no relogin)")
+                    time.sleep(1)
             else:
                 print(f"❌ Fetch error: {err}")
                 last_mismatch = [{"error": str(e)}]
