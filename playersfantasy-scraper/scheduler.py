@@ -48,6 +48,27 @@ def _seconds_until(target_hour):
 #  ACTIONS
 # ═══════════════════════════════════════════════════════════════
 
+def _scraper_thread_target(run_scraper, stop_event):
+    """
+    Wrapper around run_scraper that converts any unhandled startup/runtime
+    crash into a single Telegram notification — instead of relying on the
+    process to die and restart, which spams the channel.
+    """
+    try:
+        run_scraper(stop_event)
+        print("📅 Scheduler: scraper exited cleanly.")
+    except Exception as e:
+        print(f"❌ Scheduler: scraper crashed: {e}")
+        try:
+            send_telegram_message(
+                f"❌ <b>Scraper FAILED TO START (PF)</b>\n"
+                f"{type(e).__name__}: {str(e)[:300]}\n"
+                f"Will retry at next scheduled start ({START_HOUR:02d}:00 Central)."
+            )
+        except Exception:
+            pass
+
+
 def _do_start():
     global _scraper_stop_event, _scraper_thread
     from main import run_scraper, start_ram_monitor
@@ -57,20 +78,16 @@ def _do_start():
     try:
         start_ram_monitor()
         _scraper_thread = threading.Thread(
-            target=run_scraper,
-            args=(_scraper_stop_event,),
+            target=_scraper_thread_target,
+            args=(run_scraper, _scraper_stop_event),
             daemon=True,
             name="pf-scraper",
         )
         _scraper_thread.start()
-        now_str = _now_central().strftime("%Y-%m-%d %H:%M %Z")
-        send_telegram_message(
-            f"🟢 <b>Scraper STARTED (PF)</b>\n"
-            f"🕘 Time: {now_str}\n"
-            f"Active hours: {START_HOUR:02d}:00–{STOP_HOUR:02d}:00 Central.\n"
-            f"Scraping lines now."
+        print(
+            "✅ Scheduler: scraper thread started. "
+            "Telegram will fire from run_scraper after a successful login."
         )
-        print("✅ Scheduler: scraper started and Telegram notified.")
     except Exception as e:
         print(f"❌ Scheduler: _do_start error: {e}")
         send_telegram_message(f"❌ <b>Scraper START FAILED (PF)</b>\n{str(e)[:300]}")

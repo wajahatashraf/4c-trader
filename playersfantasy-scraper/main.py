@@ -304,8 +304,21 @@ def run_scraper(stop_event):
     )
     api_queue.load_queue_from_file(filepath="pf_failed_queue.json")
 
-    # Create logged-in browser
-    driver = create_pf_driver()
+    # Initial login — suppress per-login Telegram so we can send a richer
+    # "Scraper STARTED" message only after we know the browser is live.
+    driver = create_pf_driver(notify_login=False)
+
+    try:
+        from scheduler import START_HOUR, STOP_HOUR, _now_central
+        now_str = _now_central().strftime("%Y-%m-%d %H:%M %Z")
+        send_telegram_message(
+            f"🟢 <b>Scraper STARTED (PF)</b>\n"
+            f"🕘 Time: {now_str}\n"
+            f"Active hours: {START_HOUR:02d}:00–{STOP_HOUR:02d}:00 Central.\n"
+            f"Browser logged in. Scraping lines now."
+        )
+    except Exception as _telegram_err:
+        print(f"[PF] ⚠️ Start Telegram failed: {_telegram_err}")
 
     iteration = 0
     consecutive_errors = 0

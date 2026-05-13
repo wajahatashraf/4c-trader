@@ -245,25 +245,21 @@ def create_pf_driver(headless=True, max_retries=10, notify_login=True):
         except Exception as e:
             print(f"[PF] ❌ Login attempt {attempt} failed: {str(e)[:150]}")
 
-            if attempt >= 3:
-                print("[PF] 💀 3 consecutive login failures — force killing process for Docker restart...")
-                import sys
-                sys.stdout.flush()
-                sys.stderr.flush()
-                os._exit(1)
-
             if driver:
                 try:
                     driver.quit()
                 except Exception:
                     pass
+            kill_zombie_chromes()
 
             if attempt < max_retries:
-                wait_time = attempt * 10
+                wait_time = min(attempt * 15, 120)
                 print(f"[PF] ⏳ Waiting {wait_time}s before retry...")
                 time.sleep(wait_time)
             else:
-                raise RuntimeError(f"[PF] Failed to login after {max_retries} attempts")
+                raise RuntimeError(
+                    f"[PF] Failed to login after {max_retries} attempts: {str(e)[:200]}"
+                )
 
 
 # ═══════════════════════════════════════════════════════════════

@@ -1,0 +1,20 @@
+[12:10:53.391] HEADLESS=True  CF_WAIT=15s  URL=https://engine.playersfantasy.ag/
+[12:10:53.391] Launching Chrome...
+[12:10:59.135] Navigating to https://engine.playersfantasy.ag/
+[12:11:01.546] driver.get() returned in 2.41s
+[12:11:01.567] URL after get:   https://engine.playersfantasy.ag/
+[12:11:01.577] TITLE after get: 
+[12:11:01.577] Sleeping 15s for any Cloudflare challenge...
+[12:11:16.588] URL after wait:   https://engine.playersfantasy.ag/
+[12:11:16.595] TITLE after wait: 
+[12:11:16.599] username field present in HTML: True
+[12:11:16.599] Cloudflare interstitial markers: False
+[12:11:16.599] page source length: 11410
+[12:11:16.599] Waiting (up to 60s) for username field...
+[12:11:16.612] Username field found.
+[12:11:16.764] Typed username.
+[12:11:16.906] Typed password.
+[12:11:16.985] Clicked submit.
+[12:11:19.998] URL after submit:   https://engine.playersfantasy.ag/wager/Welcome.aspx
+[12:11:20.005] TITLE after submit: 
+[12:11:20.014] ✅ LOGIN SUCCESS — found logout link.
