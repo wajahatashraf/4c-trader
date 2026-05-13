@@ -51,6 +51,20 @@ def get_chrome_major_version():
         except Exception:
             raise RuntimeError("Google Chrome not found on Linux")
 
+    elif system == "Darwin":
+        # Let undetected_chromedriver auto-detect on macOS (used for local dev).
+        chrome_app = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+        try:
+            output = subprocess.check_output(
+                [chrome_app, "--version"], stderr=subprocess.DEVNULL
+            ).decode()
+            version = re.search(r"(\d+)\.", output).group(1)
+            print(f"Detected Chrome version: {output.strip()}")
+            return int(version)
+        except Exception:
+            print("⚠️ Could not detect Chrome version on macOS — letting uc auto-detect")
+            return None
+
     else:
         raise RuntimeError(f"Unsupported OS: {system}")
 
@@ -259,13 +273,19 @@ def call_api_with_driver(driver, url, payload):
             raise RuntimeError("AUTH_EXPIRED")
 
         if status in (401, 403):
+            print(f"🔒 AUTH_EXPIRED ({status}) from {url}\n   body[:500]: {str(body)[:500]}")
             raise RuntimeError("AUTH_EXPIRED")
 
         if status == 500:
+            print(f"💥 SERVER_500 from {url}\n   body[:500]: {str(body)[:500]}")
             raise RuntimeError("SERVER_500")
 
         if status == 0:
+            print(f"🔒 AUTH_EXPIRED (status=0) from {url} — fetch returned no response")
             raise RuntimeError("AUTH_EXPIRED")
+
+        if status >= 400:
+            print(f"⚠️ HTTP {status} from {url}\n   body[:500]: {str(body)[:500]}")
 
         return status, body
 

@@ -42,14 +42,17 @@ def fetch_live_games(sport=None):
 
         for sport_name, value in sports_to_fetch.items():
             payload = {
-                "value": value,
+                "menuItems": [{
+                    "idSport": value,
+                    "token": session.current_token or "",
+                }],
                 "iscontest": False,
-                "wagerTypeInfo": 1,
-                "isRefresh": True,
+                "wagerTypeInfo": "1",
+                "isRefresh": False,
                 "contestOrderBy": 0,
-                "getOnlyPeriods": False,
                 "isContestRelated": False,
-                "specialEventId": 0
+                "specialEvent": None,
+                "getOnlyPeriods": False,
             }
 
             try:

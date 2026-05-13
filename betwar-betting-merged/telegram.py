@@ -4,8 +4,48 @@
 # ─────────────────────────────────────────────────────────────
 
 import json
+import threading
+import time
+
 import requests
 from config import TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID, FAILED_BET_CHAT_ID
+
+
+# ═══════════════════════════════════════════════════════════════
+#  DEBOUNCE
+# ═══════════════════════════════════════════════════════════════
+#
+# Some events (relogin success, upstream SERVER_500) can fire dozens of
+# times per minute when something is wrong. We don't want to spam Telegram.
+# `send_telegram_debounced(key, message, min_interval=900)` ensures that
+# for a given `key`, at most one message is sent every `min_interval`
+# seconds. Suppressed messages are counted and surfaced in the next
+# allowed message so we don't silently lose visibility.
+
+_DEBOUNCE_LOCK = threading.Lock()
+_DEBOUNCE_LAST_SENT: dict = {}      # key -> last-send monotonic timestamp
+_DEBOUNCE_SUPPRESSED: dict = {}     # key -> count of suppressed messages
+
+
+def send_telegram_debounced(key: str, message: str, min_interval_seconds: int = 900):
+    """Send a Telegram message, but at most once per `min_interval_seconds`
+    for the given `key`. Returns True if the message was actually sent."""
+    now = time.monotonic()
+    with _DEBOUNCE_LOCK:
+        last = _DEBOUNCE_LAST_SENT.get(key, 0.0)
+        elapsed = now - last
+        if last and elapsed < min_interval_seconds:
+            _DEBOUNCE_SUPPRESSED[key] = _DEBOUNCE_SUPPRESSED.get(key, 0) + 1
+            secs_left = int(min_interval_seconds - elapsed)
+            print(f"🔇 Telegram debounced (key={key}, next in {secs_left}s, "
+                  f"suppressed={_DEBOUNCE_SUPPRESSED[key]})")
+            return False
+        suppressed = _DEBOUNCE_SUPPRESSED.pop(key, 0)
+        _DEBOUNCE_LAST_SENT[key] = now
+
+    if suppressed:
+        message = f"{message}\n\n(🔇 {suppressed} similar message(s) suppressed in the last {min_interval_seconds // 60} min)"
+    return send_telegram_message(message)
 
 
 # ═══════════════════════════════════════════════════════════════

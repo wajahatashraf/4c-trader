@@ -11,7 +11,7 @@ from datetime import datetime
 import pytz
 
 from browser import create_driver
-from telegram import send_telegram_message
+from telegram import send_telegram_message, send_telegram_debounced
 
 _CENTRAL = pytz.timezone("America/Chicago")
 
@@ -78,18 +78,25 @@ def create_new_driver():
     _driver_generation += 1
     print(f"✅ Logged in successfully — browser driver is live (generation {_driver_generation})")
 
-    # Notify on every login / relogin
+    # Notify on first login always; debounce re-login spam to once / 15 min.
     try:
         now_str = datetime.now(_CENTRAL).strftime("%Y-%m-%d %H:%M %Z")
         if _driver_generation == 1:
-            label = "✅ Login"
+            send_telegram_message(
+                f"✅ Login <b>(Betwar)</b>\n"
+                f"🕐 Time: {now_str}\n"
+                f"✅ Session started successfully."
+            )
         else:
-            label = "✅ Re-Login"
-        send_telegram_message(
-            f"{label} <b>(Betwar)</b>\n"
-            f"🕐 Time: {now_str}\n"
-            f"✅ Session started successfully."
-        )
+            send_telegram_debounced(
+                key="betwar_relogin",
+                message=(
+                    f"✅ Re-Login <b>(Betwar)</b>\n"
+                    f"🕐 Time: {now_str}\n"
+                    f"✅ Session refreshed (generation {_driver_generation})."
+                ),
+                min_interval_seconds=900,
+            )
     except Exception as e:
         print(f"⚠️ Failed to send login Telegram notification: {e}")
 

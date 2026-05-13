@@ -35,6 +35,7 @@ from config import (
 from scraper_helper import build_schema
 from state_manager import StateManager
 from api_sender import APIQueue
+from telegram import send_telegram_debounced
 
 
 # child→parent merge map: {"NHLS": "NHL", "NHL-OT": "NHL"}
@@ -94,20 +95,26 @@ def _apply_limit_cap(schema, game_date, cap):
 
 def _fetch_sport(sport_name: str, value: str):
     payload = {
-        "value": value,
+        "menuItems": [{
+            "idSport": value,
+            "token": session.current_token or "",
+        }],
         "iscontest": False,
-        "wagerTypeInfo": 1,
-        "isRefresh": True,
+        "wagerTypeInfo": "1",
+        "isRefresh": False,
         "contestOrderBy": 0,
-        "getOnlyPeriods": False,
         "isContestRelated": False,
-        "specialEventId": 0,
+        "specialEvent": None,
+        "getOnlyPeriods": False,
     }
     with session.lock:
         if session.driver is None:
             raise RuntimeError("NO_DRIVER")
         _, resp, duration = timed_call_api(session.driver, LINES_URL, payload)
     resp_data = json.loads(json.loads(resp)["d"])
+    # Capture rotating token for the next request.
+    if resp_data.get("token"):
+        session.current_token = resp_data["token"]
     return resp_data, duration
 
 
@@ -154,9 +161,28 @@ def _process_one_sport(sport_name, value, state_manager, api_queue):
     try:
         resp_data, duration = _fetch_sport(sport_name, value)
     except Exception as e:
-        print(f"❌ Scraper fetch {sport_name}: {str(e)[:120]}")
-        gen = session.get_driver_generation()
-        session.relogin(failed_generation=gen)
+        err = str(e)
+        print(f"❌ Scraper fetch {sport_name}: {err[:120]}")
+
+        # AUTH_EXPIRED → relogin (session is actually bad).
+        # SERVER_500 / anything else → upstream issue, do NOT relogin
+        # (it doesn't help and just hammers Betwar's login endpoint).
+        if "AUTH_EXPIRED" in err:
+            gen = session.get_driver_generation()
+            session.relogin(failed_generation=gen)
+        elif "SERVER_500" in err:
+            now_str = datetime.now(CST).strftime("%Y-%m-%d %H:%M %Z")
+            send_telegram_debounced(
+                key="betwar_server_500",
+                message=(
+                    f"⚠️ <b>Betwar SERVER_500 (Betwar)</b>\n"
+                    f"🕐 Time: {now_str}\n"
+                    f"Sport: {sport_name}\n"
+                    f"Error: {err[:300]}\n"
+                    f"(scraper continuing — relogin suppressed)"
+                ),
+                min_interval_seconds=900,
+            )
         raise
 
     games = _process_response(sport_name, resp_data) if resp_data else {}
