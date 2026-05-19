@@ -284,8 +284,22 @@ def call_api_with_driver(driver, url, payload):
             print(f"🔒 AUTH_EXPIRED (status=0) from {url} — fetch returned no response")
             raise RuntimeError("AUTH_EXPIRED")
 
+        # HTTP 400 from Betwar's edge/WAF — body looks like
+        # {"status":"error","refId":"...","message":"Bad Request"}.
+        # Raise a distinct error so the caller can differentiate from a
+        # server-side NPE (SERVER_500) and respond more conservatively
+        # (we don't want to look bot-like by hammering relogins).
+        if status == 400:
+            print(f"🚫 BAD_REQUEST (400) from {url}\n   body[:500]: {str(body)[:500]}")
+            raise RuntimeError(f"BAD_REQUEST: {str(body)[:200]}")
+
+        # Any other 4xx/5xx we didn't specifically handle — raise a
+        # generic HTTP_<status> error so it gets counted as a failure by
+        # the scraper safety net (no more silent KeyError downstream
+        # when the response body doesn't have a "d" field).
         if status >= 400:
             print(f"⚠️ HTTP {status} from {url}\n   body[:500]: {str(body)[:500]}")
+            raise RuntimeError(f"HTTP_{status}: {str(body)[:200]}")
 
         return status, body
 
