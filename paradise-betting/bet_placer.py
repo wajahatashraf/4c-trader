@@ -168,14 +168,14 @@ def place_bet(game, bet_to_place, attempt=1, max_attempts=3,
                     if result is not None:
                         return result
 
-                # "Game is not available" or "Hitting game too fast" → rematch + retry (up to 5)
-                _max_fetch_retries = 5
+                # "Game is not available" or "Hitting game too fast" → rematch + retry (up to 8)
+                _max_fetch_retries = 8
                 if (errors_contain(all_add_errors, "game is not available") or
                         errors_contain(all_add_errors, "hitting game too fast")):
                     if attempt < _max_fetch_retries:
                         label = "Hitting game too fast" if errors_contain(all_add_errors, "hitting game too fast") else "Game is not available"
-                        print(f"🔄 AddBet '{label}' — rematch + retry ({attempt + 1}/{_max_fetch_retries}, 0.2s wait)")
-                        time.sleep(0.2)
+                        print(f"🔄 AddBet '{label}' — rematch + retry ({attempt + 1}/{_max_fetch_retries}, 0.5s wait)")
+                        time.sleep(0.5)
                         refreshed = _refresh_and_match(game, bet_to_place, is_aggregator_bet)
                         if not refreshed:
                             total_retries = (retries_attempted or 0) + attempt
@@ -322,14 +322,14 @@ def place_bet(game, bet_to_place, attempt=1, max_attempts=3,
                     if result is not None:
                         return result
 
-                # "Hitting game too fast" or "Game is not available" → full rematch + retry, max 5 tries
-                _max_fetch_retries = 5
+                # "Hitting game too fast" or "Game is not available" → full rematch + retry, max 8 tries
+                _max_fetch_retries = 8
                 if (errors_contain(all_errors, "hitting game too fast") or
                         errors_contain(all_errors, "game is not available")):
                     if attempt < _max_fetch_retries:
                         label = "Hitting game too fast" if errors_contain(all_errors, "hitting game too fast") else "Game is not available"
                         print(f"🔄 '{label}' — rematch + retry ({attempt + 1}/{_max_fetch_retries}, 0.5s wait)")
-                        time.sleep(0.2)
+                        time.sleep(0.5)
                         refreshed = _refresh_and_match(game, bet_to_place, is_aggregator_bet)
                         if not refreshed:
                             total_retries = (retries_attempted or 0) + attempt
