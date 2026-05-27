@@ -32,7 +32,7 @@ gcloud compute instances create-with-container $VM_NAME \
   --container-image=us-central1-docker.pkg.dev/$PROJECT_ID/$REPO_NAME/$COMMIT_SHA \
   --container-env=BET_MODE=PROD \
   --container-env=PROD_USERNAME=pw880 \
-  --container-env=PROD_PASSWORD={rYm128t \
+  --container-env=PROD_PASSWORD='4HU{R267R-J' \
   --container-env=TELEGRAM_BOT_TOKEN=8558614844:AAE40HrWbswm3FzxBoQ6kQPaFrv9HmGq07M \
   --container-env=TELEGRAM_CHAT_ID=-4945911662 \
   --tags=paradise-betting-server \

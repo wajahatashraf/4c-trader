@@ -31,7 +31,7 @@ services:
     environment:
       - BET_MODE=PROD
       - PROD_USERNAME=pw880
-      - PROD_PASSWORD={rYm128t
+      - "PROD_PASSWORD=4HU{R267R-J"
       - TELEGRAM_BOT_TOKEN=8558614844:AAE40HrWbswm3FzxBoQ6kQPaFrv9HmGq07M
       - TELEGRAM_CHAT_ID=-4945911662
     restart: unless-stopped

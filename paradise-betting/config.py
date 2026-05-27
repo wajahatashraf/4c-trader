@@ -15,7 +15,7 @@ if MODE == "PROD":
     LOGIN_URL = "https://paradisewager.com/"
     MAIN_URL = "https://paradisewager.com/"
     USERNAME = "pw880"
-    PASSWORD = "{rYm128t"
+    PASSWORD = "4HU{R267R-J"
     TELEGRAM_CHAT_ID = "-4945911662"
     print("🔴 RUNNING IN PRODUCTION MODE - REAL MONEY BETS (ParadiseWager)")
 else:
