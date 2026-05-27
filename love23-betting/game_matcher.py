@@ -207,7 +207,7 @@ def match_game(payload, live_games):
 #  MATCH WITH RETRIES
 # ═══════════════════════════════════════════════════════════════
 
-def match_game_with_retry(payload, max_retries=3):
+def match_game_with_retry(payload, max_retries=5):
     """
     Returns (game, mismatch_list, attempts_made).
     - On success: (game, None, attempts)
@@ -231,11 +231,11 @@ def match_game_with_retry(payload, max_retries=3):
             if len(live_games) == 0:
                 print(f"⚠️ Schedule returned 0 games — likely stale session, forcing relogin")
                 relogin()
-                time.sleep(0.5)
+                time.sleep(1.5)
                 live_games = fetch_live_games(sport=sport_name)
                 if len(live_games) == 0 and attempt < max_retries:
                     print(f"⚠️ Still 0 games after relogin — will retry")
-                    time.sleep(1)
+                    time.sleep(2)
                     continue
                 elif len(live_games) == 0:
                     print("❌ Still 0 games after relogin on final attempt — giving up")
@@ -272,7 +272,7 @@ def match_game_with_retry(payload, max_retries=3):
 
             if attempt < max_retries:
                 print(f"⚠️ Odds mismatch → refetching (attempt {attempt + 1}/{max_retries})...")
-                time.sleep(0.5)
+                time.sleep(1)
 
         except RuntimeError as e:
             err = str(e)
