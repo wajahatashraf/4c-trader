@@ -149,6 +149,45 @@ services:
     profiles:
       - prod
 
+  # -------------------------------------------------------
+  #  BONE BETTING  (port 5013) — bets bone.ag from APEX
+  # -------------------------------------------------------
+  bone-betting-dev:
+    build:
+      context: ./bone-betting
+      dockerfile: Dockerfile
+    container_name: bone-betting-server-dev
+    ports:
+      - "5013:5013"
+    environment:
+      - BET_MODE=DEV
+      - BONE_USERNAME=${BONE_USERNAME:-REPLACE_ME_DEV}
+      - BONE_PASSWORD=${BONE_PASSWORD:-REPLACE_ME_DEV}
+      - TELEGRAM_BOT_TOKEN=8558614844:AAE40HrWbswm3FzxBoQ6kQPaFrv9HmGq07M
+      - BONE_TELEGRAM_CHAT_ID=-5256864361
+    restart: unless-stopped
+    networks:
+      - betting-network
+
+  bone-betting-prod:
+    build:
+      context: ./bone-betting
+      dockerfile: Dockerfile
+    container_name: bone-betting-server-prod
+    ports:
+      - "5013:5013"
+    environment:
+      - BET_MODE=PROD
+      - BONE_USERNAME=${BONE_USERNAME:-REPLACE_ME_PROD}
+      - BONE_PASSWORD=${BONE_PASSWORD:-REPLACE_ME_PROD}
+      - TELEGRAM_BOT_TOKEN=8558614844:AAE40HrWbswm3FzxBoQ6kQPaFrv9HmGq07M
+      - BONE_TELEGRAM_CHAT_ID=-4821594350
+    restart: unless-stopped
+    networks:
+      - betting-network
+    profiles:
+      - prod
+
 networks:
   betting-network:
     driver: bridge

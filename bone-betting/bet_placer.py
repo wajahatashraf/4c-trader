@@ -1,0 +1,563 @@
+# bet_placer.py
+# ─────────────────────────────────────────────────────────────
+# Single-step bet placement via ProcessTicket
+# ─────────────────────────────────────────────────────────────
+
+import json
+import time
+
+from browser import timed_call_api, refresh_page
+from config import PROCESS_TICKET_URL, ADD_TO_WAGER_URL
+from game_matcher import match_game_with_retry
+from odds import normalize_team, extract_line_data, format_odds, odds_within_tolerance
+from session import lock, relogin
+from telegram import send_bet_success_notification, send_bet_failure_notification
+
+
+# ═══════════════════════════════════════════════════════════════
+#  CONTROL CODE + WAGER TYPE MAPPING
+# ═══════════════════════════════════════════════════════════════
+
+def _get_fresh_wgbs(session):
+    """
+    Get a fresh wGBS value for bet placement.
+
+    Priority:
+      1. Extract live from browser's AngularJS scope (most accurate)
+      2. Use the session-stored value from login
+      3. Generate a random fallback matching the site's formula
+    """
+    import random
+    from browser import extract_wgbs
+
+    # Method 1: Try to get fresh value from the live browser
+    if session.driver is not None:
+        try:
+            fresh_wgbs = extract_wgbs(session.driver)
+            if fresh_wgbs is not None:
+                session.wgbs_value = fresh_wgbs  # update session with fresh value
+                return fresh_wgbs
+        except Exception as e:
+            print(f"⚠️ Failed to extract fresh wGBS from browser: {e}")
+
+    # Method 2: Use session-stored value
+    if session.wgbs_value is not None:
+        return session.wgbs_value
+
+    # Method 3: Generate random fallback (matches site's Math.random() * 69 + 1)
+    fallback = random.random() * 69 + 1
+    print(f"⚠️ Generated random wGBS fallback: {fallback}")
+    session.wgbs_value = fallback
+    return fallback
+
+
+def _get_control_code(bet_type, team):
+    """
+    Map (bet_type, team) → ControlCode for ProcessTicket.
+
+    Spread:
+        visitor → "S1"   (Team1 spread)
+        home    → "S2"   (Team2 spread)
+
+    MoneyLine:
+        visitor → "M1"
+        home    → "M2"
+
+    Total (over/under):
+        over / visitor → "L1"
+        under / home   → "L2"
+    """
+    team = normalize_team(team)
+    prefix = {"spread": "S", "moneyline": "M", "total": "L"}.get(bet_type, "S")
+
+    if bet_type in ("spread", "moneyline"):
+        if team == "visitor":
+            return f"{prefix}1"
+        elif team == "home":
+            return f"{prefix}2"
+
+    elif bet_type == "total":
+        if team in ("over", "visitor"):
+            return f"{prefix}1"
+        elif team in ("under", "home"):
+            return f"{prefix}2"
+
+    return None
+
+
+def _get_sub_wager_type(bet_type):
+    """Map bet_type → subWagerType for AddToWager."""
+    return {"spread": "S", "moneyline": "M", "total": "L"}.get(bet_type, "S")
+
+
+def _get_chosen_team_idx(bet_type, team):
+    """
+    Map (bet_type, team) → chosenTeamIdx string for AddToWager.
+    visitor/over → "1", home/under → "2"
+    """
+    team = normalize_team(team)
+    if team in ("visitor", "over"):
+        return "1"
+    if team in ("home", "under"):
+        return "2"
+    return "1"
+
+
+# ═══════════════════════════════════════════════════════════════
+#  CALCULATE TO-WIN AMOUNT
+# ═══════════════════════════════════════════════════════════════
+
+def _calculate_to_win(risk_amount, american_odds):
+    """Calculate the to-win amount from risk amount and American odds."""
+    try:
+        odds = int(american_odds)
+        if odds > 0:
+            return round(risk_amount * (odds / 100), 2)
+        else:
+            return round(risk_amount * (100 / abs(odds)), 2)
+    except (ValueError, TypeError, ZeroDivisionError):
+        return round(risk_amount, 2)
+
+
+# ═══════════════════════════════════════════════════════════════
+#  PLACE BET  (single call: ProcessTicket)
+# ═══════════════════════════════════════════════════════════════
+
+def place_bet(game, bet_to_place, attempt=1, max_attempts=3,
+              start_time=None, is_aggregator_bet=False, retries_attempted=None):
+    """
+    Place a bet on bone.ag via a single ProcessTicket call.
+    """
+    import session
+
+    # Use the current bet placement attempt as the retry count for notifications
+    retries_attempted = attempt
+
+    print(f"🎯 Placing bet (attempt {attempt}/{max_attempts}) (Bone) | Aggregator: {is_aggregator_bet}")
+
+    bet_type = bet_to_place.get("type")
+    team = normalize_team(bet_to_place.get("team"))
+    sport_name = bet_to_place.get("sport_name", "").upper()
+
+    expected_odds = bet_to_place.get("odds") or bet_to_place.get("oddds")
+    if isinstance(expected_odds, str):
+        try:
+            expected_odds = int(expected_odds)
+        except ValueError:
+            pass
+    expected_handicap = bet_to_place.get("handicap")
+
+    wager_id, actual_handicap, actual_odds = extract_line_data(game, bet_type, team)
+
+    expected_vs_actual = {
+        "expected_odds": expected_odds,
+        "actual_odds": actual_odds,
+        "expected_handicap": expected_handicap,
+        "actual_handicap": actual_handicap,
+    }
+
+    # ── Validate odds ──
+    odds_acceptable = _are_odds_acceptable(expected_odds, actual_odds, is_aggregator_bet)
+    handicap_match = True if expected_handicap is None else (
+        abs(float(actual_handicap) - float(expected_handicap)) < 0.01
+        if actual_handicap is not None else False
+    )
+    odds_changed = (
+        expected_odds is not None
+        and actual_odds is not None
+        and int(expected_odds) != int(actual_odds)
+    )
+
+    if not odds_acceptable or not handicap_match:
+        print(f"❌ Validation failed: Odds acceptable={odds_acceptable}, Handicap match={handicap_match}")
+        return _fail(game, bet_to_place, "Odds/Handicap mismatch - bet not placed",
+                     expected_vs_actual, start_time, is_aggregator_bet,
+                     retries_attempted=retries_attempted)
+
+    # ── Build ControlCode ──
+    control_code = _get_control_code(bet_type, team)
+    game_number = game.get("GameNum")
+
+    if not control_code:
+        return _fail(game, bet_to_place, f"Cannot map ControlCode for {bet_type}/{team}",
+                     expected_vs_actual, start_time, is_aggregator_bet,
+                     retries_attempted=retries_attempted)
+
+    # ── Calculate amounts ──
+    risk_amount = bet_to_place["amount"]
+    final_price = int(actual_odds) if actual_odds is not None else 0
+    final_line = float(actual_handicap) if actual_handicap is not None else 0
+    to_win_amount = _calculate_to_win(risk_amount, final_price)
+
+    # ── Extract wGBS — try fresh from browser, then session, then generate ──
+    wgbs_value = _get_fresh_wgbs(session)
+    if wgbs_value is not None:
+        print(f"🔑 Using wGBS: {wgbs_value}")
+    else:
+        print("⚠️ wGBS not available — omitting from payloads")
+
+    sub_wager_type = _get_sub_wager_type(bet_type)
+    chosen_team_idx = _get_chosen_team_idx(bet_type, team)
+
+    # ─────────────────────────────────────────────────────────
+    #  Step 1: AddToWager — register the line in the session
+    # ─────────────────────────────────────────────────────────
+    add_to_wager_payload = {
+        "subWagerType": sub_wager_type,
+        "gameNumber": game_number,
+        "periodNumber": 0,
+        "chosenTeamIdx": chosen_team_idx,
+        "riskAmt": 0,
+        "toWinAmt": 0,
+        "isLineUpdate": False,
+        "keepOpenPlay": False,
+    }
+    if wgbs_value is not None:
+        add_to_wager_payload["wGBS"] = wgbs_value
+
+    print(f"📋 AddToWager: game={game_number}, subWagerType={sub_wager_type}, "
+          f"chosenTeamIdx={chosen_team_idx}")
+
+    try:
+        with lock:
+            _, add_raw, add_dur = timed_call_api(
+                session.driver, session.current_token, ADD_TO_WAGER_URL, add_to_wager_payload
+            )
+        print(f"📡 AddToWager response ({add_dur:.2f}s): {add_raw[:300]}")
+
+        add_resp = json.loads(add_raw)
+        add_d = add_resp.get("d", {})
+        if not add_d.get("IsSuccess", False):
+            err_msg = add_d.get("Message", "AddToWager failed")
+            session_expired = add_d.get("SessionExpired", False)
+            print(f"❌ AddToWager not successful: {err_msg}")
+            # If auth expired, relogin and retry the whole flow
+            if attempt < max_attempts and (session_expired or any(kw in err_msg.lower() for kw in ("session", "expired", "login"))):
+                return _relogin_and_retry(game, bet_to_place, sport_name, attempt, max_attempts,
+                                          start_time, is_aggregator_bet, retries_attempted=retries_attempted)
+            return _fail(game, bet_to_place, f"AddToWager error: {err_msg}",
+                         expected_vs_actual, start_time, is_aggregator_bet,
+                         retries_attempted=retries_attempted)
+
+        print("✅ AddToWager succeeded — line registered in session")
+
+    except RuntimeError as e:
+        err = str(e)
+        print(f"❌ AddToWager API failed: {err}")
+        if attempt < max_attempts and ("AUTH_EXPIRED" in err or "SERVER_500" in err):
+            return _relogin_and_retry(game, bet_to_place, sport_name, attempt, max_attempts,
+                                      start_time, is_aggregator_bet, retries_attempted=retries_attempted)
+        return _fail(game, bet_to_place, f"AddToWager error: {err}",
+                     expected_vs_actual, start_time, is_aggregator_bet,
+                     retries_attempted=retries_attempted)
+
+    # ─────────────────────────────────────────────────────────
+    #  Step 2: ProcessTicket — confirm and place the bet
+    # ─────────────────────────────────────────────────────────
+    process_payload = {
+        "password": "",
+        "useFreePlay": False,
+        "teaserName": "",
+        "arbc": False,
+        "openPlayTotalPicks": 0,
+        "wagerTypeId": 0,
+        "wagersData": [{
+            "RiskAmount": risk_amount,
+            "ToWinAmount": to_win_amount,
+            "RrAmount": 0,
+            "WagerAmt": risk_amount,
+            "ControlCode": control_code,
+            "FinalLine": final_line,
+            "FinalPrice": final_price,
+            "GameNum": game_number,
+            "PeriodNumber": 0,
+            "PlayCount": 0,
+            "RifTicketNumber": 0,
+            "RifWagerNumber": 0,
+            "RifWinOnlyFlag": False,
+            "RoundRobinValue": 0,
+            "AmountEntered": "RiskAmt",
+            "ArAmount": None,
+            "pitcher1ReqFlag": True,
+            "pitcher2ReqFlag": True,
+        }],
+    }
+    if wgbs_value is not None:
+        process_payload["wGBS"] = wgbs_value
+
+    print(f"📦 ProcessTicket: game={game_number}, control={control_code}, "
+          f"line={final_line}, price={format_odds(final_price)}, "
+          f"risk=${risk_amount}, toWin=${to_win_amount}")
+
+    try:
+        with lock:
+            _, process_raw, _ = timed_call_api(
+                session.driver, session.current_token, PROCESS_TICKET_URL, process_payload
+            )
+    except RuntimeError as e:
+        err = str(e)
+        print(f"❌ ProcessTicket API failed: {err}")
+        if attempt < max_attempts and ("AUTH_EXPIRED" in err or "SERVER_500" in err):
+            return _relogin_and_retry(game, bet_to_place, sport_name, attempt, max_attempts,
+                                      start_time, is_aggregator_bet, retries_attempted=retries_attempted)
+        return _fail(game, bet_to_place, f"ProcessTicket error: {err}",
+                     expected_vs_actual, start_time, is_aggregator_bet,
+                     retries_attempted=retries_attempted)
+
+    try:
+        if not process_raw or not process_raw.strip():
+            print("❌ ProcessTicket returned empty response")
+            if attempt < max_attempts:
+                return _relogin_and_retry(game, bet_to_place, sport_name, attempt, max_attempts,
+                                          start_time, is_aggregator_bet, retries_attempted=retries_attempted)
+            return _fail(game, bet_to_place, "ProcessTicket returned empty response",
+                         expected_vs_actual, start_time, is_aggregator_bet,
+                         retries_attempted=retries_attempted)
+
+        process_response = json.loads(process_raw)
+        print(f"📋 ProcessTicket response: {json.dumps(process_response)[:500]}")
+
+        # ── Parse ProcessTicket response ──
+        pd = process_response.get("d", {})
+        if not pd.get("IsSuccess", False):
+            error_msg = pd.get("Message", "ProcessTicket failed")
+            pt_session_expired = pd.get("SessionExpired", False)
+            print(f"❌ ProcessTicket not successful: {error_msg}")
+
+            # Session expired — relogin and retry immediately
+            if attempt < max_attempts and pt_session_expired:
+                print("🔑 ProcessTicket: SessionExpired=true — relogin and retry")
+                return _relogin_and_retry(game, bet_to_place, sport_name, attempt, max_attempts,
+                                          start_time, is_aggregator_bet, retries_attempted=retries_attempted)
+
+            # "already processed" — bet likely went through, don't retry or relogin
+            if "already processed" in error_msg.lower():
+                print("⚠️ 'Wager already processed' — bet may have been accepted. Not retrying.")
+                return _fail(game, bet_to_place, error_msg,
+                             expected_vs_actual, start_time, is_aggregator_bet,
+                             response=process_response, retries_attempted=retries_attempted)
+
+            # Non-retryable errors — fail immediately, no point retrying with same params
+            _non_retryable_keywords = [
+                "below minimum wager",
+                "minimum wager amount",
+                "above maximum wager",
+                "maximum wager amount",
+                "wager limit",
+                "account is inactive",
+                "account suspended",
+            ]
+            if any(kw in error_msg.lower() for kw in _non_retryable_keywords):
+                print(f"🚫 Non-retryable error: '{error_msg}' — failing immediately (no retry)")
+                return _fail(game, bet_to_place, error_msg,
+                             expected_vs_actual, start_time, is_aggregator_bet,
+                             response=process_response, retries_attempted=retries_attempted)
+
+            # Transient server errors (e.g. WagerLimitTime TIMEOUT, "refresh and retry") —
+            # just refresh the page to clear dirty wager state, no full relogin needed
+            _refresh_retryable_keywords = [
+                "wagerlimittime timeout",
+                "please refresh and retry",
+                "couldn't process your request",
+            ]
+            if attempt < max_attempts and any(kw in error_msg.lower() for kw in _refresh_retryable_keywords):
+                print(f"🔄 ProcessTicket error '{error_msg[:80]}' — refreshing page and retry (attempt {attempt + 1}/{max_attempts})...")
+                time.sleep(1)
+                return _refresh_page_and_retry(game, bet_to_place, sport_name, attempt, max_attempts,
+                                               start_time, is_aggregator_bet, retries_attempted=retries_attempted)
+
+            # Any other unknown error — relogin and retry as last resort
+            if attempt < max_attempts:
+                print(f"🔄 ProcessTicket error '{error_msg[:80]}' — relogin and retry (attempt {attempt + 1}/{max_attempts})...")
+                time.sleep(1)
+                return _relogin_and_retry(game, bet_to_place, sport_name, attempt, max_attempts,
+                                          start_time, is_aggregator_bet, retries_attempted=retries_attempted)
+
+            return _fail(game, bet_to_place, error_msg,
+                         expected_vs_actual, start_time, is_aggregator_bet,
+                         response=process_response, retries_attempted=retries_attempted)
+
+        process_data = pd.get("Data", {})
+        ticket_number = process_data.get("TicketNumber")
+
+        if not ticket_number:
+            return _fail(game, bet_to_place, "No TicketNumber in ProcessTicket response",
+                         expected_vs_actual, start_time, is_aggregator_bet,
+                         response=process_response, retries_attempted=retries_attempted)
+
+        # Check for item-level errors
+        game_wager_items = process_data.get("GameWagerItems", [])
+        if game_wager_items:
+            item = game_wager_items[0]
+            if item.get("HasError", False):
+                err_msg = item.get("ValidationErrorMessage") or item.get("ErrorMessage", "Item error")
+                return _fail(game, bet_to_place, f"ProcessTicket item error: {err_msg}",
+                             expected_vs_actual, start_time, is_aggregator_bet,
+                             response=process_response, retries_attempted=retries_attempted)
+
+        # ── SUCCESS ──
+        print(f"✅ Bet placed and confirmed! Ticket: {ticket_number}")
+
+        # Build compat response for notifications
+        compat_save_response = {
+            "TicketNumber": ticket_number,
+            "Bets": [{
+                "Risk": risk_amount,
+                "Win": to_win_amount,
+            }],
+        }
+
+        if game_wager_items:
+            item = game_wager_items[0]
+            compat_save_response["Bets"] = [{
+                "Risk": item.get("RiskAmt", risk_amount),
+                "Win": item.get("ToWinAmt", to_win_amount),
+                "BetItems": [{
+                    "Odds": item.get("FinalPrice", final_price),
+                }],
+            }]
+
+        result = {
+            "success": True,
+            "attempts": attempt,
+            "ticket_number": ticket_number,
+            "save_response": compat_save_response,
+            "confirm_response": process_response,
+        }
+        time_taken = time.time() - start_time if start_time else None
+        send_bet_success_notification(
+            game, bet_to_place, compat_save_response,
+            expected_vs_actual if odds_changed else None,
+            time_taken, is_aggregator_bet=is_aggregator_bet,
+            retries_attempted=retries_attempted,
+        )
+        return result
+
+    except Exception as e:
+        print(f"❌ Exception placing bet: {e}")
+        import traceback
+        traceback.print_exc()
+        if attempt < max_attempts:
+            return _relogin_and_retry(game, bet_to_place, sport_name, attempt, max_attempts,
+                                      start_time, is_aggregator_bet, retries_attempted=retries_attempted)
+        return _fail(game, bet_to_place, str(e), expected_vs_actual, start_time, is_aggregator_bet,
+                     retries_attempted=retries_attempted)
+
+
+# ═══════════════════════════════════════════════════════════════
+#  PRIVATE HELPERS
+# ═══════════════════════════════════════════════════════════════
+
+def _are_odds_acceptable(expected, actual, is_aggregator):
+    if expected is None or actual is None:
+        return expected is None
+    exp_val, act_val = int(expected), int(actual)
+    if exp_val == act_val:
+        return True
+    if is_aggregator:
+        print(f"🔆 Aggregator bet: exact match required. Expected {format_odds(exp_val)} got {format_odds(act_val)} — REJECTED")
+        return False
+    if act_val >= exp_val:
+        return True
+    if odds_within_tolerance(act_val, exp_val, tolerance=3):
+        print(f"⚡ Odds within tolerance ({format_odds(exp_val)} → {format_odds(act_val)})")
+        return True
+    return False
+
+
+def _fail(game, bet_to_place, error_msg, expected_vs_actual=None,
+          start_time=None, is_aggregator_bet=False, response=None, retries_attempted=None):
+    error_result = {"success": False, "error": error_msg}
+    if response:
+        error_result["response"] = response
+    time_taken = time.time() - start_time if start_time else None
+    send_bet_failure_notification(game, bet_to_place, error_result, expected_vs_actual,
+                                  time_taken=time_taken, is_aggregator_bet=is_aggregator_bet,
+                                  retries_attempted=retries_attempted)
+    return error_result
+
+
+def _refresh_and_match(game, bet_to_place, is_aggregator_bet):
+    """Re-fetch live games and run match_game_with_retry. Returns (matched_game, mismatch_info)."""
+    payload = {
+        "match_id": game.get("GameNum"),
+        "bet_to_place": bet_to_place,
+        "is_aggregator_bet": is_aggregator_bet,
+    }
+    matched, mismatch, _ = match_game_with_retry(payload, max_retries=1)
+    return matched, mismatch
+
+
+def _build_mismatch_error(mismatch):
+    """Build a descriptive error message from mismatch data."""
+    if not mismatch:
+        return "Game not found after retry"
+
+    m = mismatch[0]
+    # If it's a "not found" error, say so
+    if "not found" in str(m.get("error", "")).lower():
+        return "Game not found in live data after retry"
+
+    # Otherwise it's an odds/handicap mismatch — build a descriptive message
+    parts = []
+    if not m.get("handicap_match", True):
+        parts.append(f"Handicap changed: {m.get('expected_handicap')} → {m.get('actual_handicap')}")
+    if not m.get("odds_exact", True) and not m.get("odds_better", False):
+        parts.append(f"Odds worsened: {format_odds(m.get('expected_odds'))} → {format_odds(m.get('actual_odds'))}")
+
+    if parts:
+        return "Mismatch after retry: " + ", ".join(parts)
+    return "Odds/Handicap mismatch after retry"
+
+
+def _refresh_page_and_retry(game, bet_to_place, sport_name, attempt, max_attempts,
+                            start_time, is_aggregator_bet, retries_attempted=None):
+    """Refresh the page (clean GET) to clear dirty wager state, then retry the full flow."""
+    import session
+
+    print(f"🔄 Page refresh and retry (attempt {attempt + 1}/{max_attempts})")
+    with lock:
+        if session.driver is not None:
+            refresh_page(session.driver)
+        else:
+            print("⚠️ No driver for page refresh — falling back to relogin")
+            return _relogin_and_retry(game, bet_to_place, sport_name, attempt, max_attempts,
+                                      start_time, is_aggregator_bet, retries_attempted=retries_attempted)
+
+    refreshed, mismatch = _refresh_and_match(game, bet_to_place, is_aggregator_bet)
+    if refreshed:
+        return place_bet(refreshed, bet_to_place, attempt + 1, max_attempts,
+                         start_time, is_aggregator_bet, retries_attempted=retries_attempted)
+    error_msg = _build_mismatch_error(mismatch)
+    return _fail(game, bet_to_place, error_msg,
+                 start_time=start_time, is_aggregator_bet=is_aggregator_bet,
+                 retries_attempted=retries_attempted)
+
+
+def _relogin_and_retry(game, bet_to_place, sport_name, attempt, max_attempts,
+                       start_time, is_aggregator_bet, retries_attempted=None):
+    print(f"🔄 Relogin and retry (attempt {attempt + 1}/{max_attempts})")
+    relogin()
+    time.sleep(1.5)
+    refreshed, mismatch = _refresh_and_match(game, bet_to_place, is_aggregator_bet)
+    if refreshed:
+        return place_bet(refreshed, bet_to_place, attempt + 1, max_attempts,
+                         start_time, is_aggregator_bet, retries_attempted=retries_attempted)
+    error_msg = _build_mismatch_error(mismatch)
+    return _fail(game, bet_to_place, error_msg,
+                 start_time=start_time, is_aggregator_bet=is_aggregator_bet,
+                 retries_attempted=retries_attempted)
+
+
+def _retry_without_relogin(game, bet_to_place, sport_name, attempt, max_attempts,
+                           start_time, is_aggregator_bet, retries_attempted=None):
+    """Retry the full AddToWager → ProcessTicket flow without relogin (for non-session errors)."""
+    print(f"🔄 Retry without relogin (attempt {attempt + 1}/{max_attempts})")
+    refreshed, mismatch = _refresh_and_match(game, bet_to_place, is_aggregator_bet)
+    if refreshed:
+        return place_bet(refreshed, bet_to_place, attempt + 1, max_attempts,
+                         start_time, is_aggregator_bet, retries_attempted=retries_attempted)
+    error_msg = _build_mismatch_error(mismatch)
+    return _fail(game, bet_to_place, error_msg,
+                 start_time=start_time, is_aggregator_bet=is_aggregator_bet,
+                 retries_attempted=retries_attempted)
