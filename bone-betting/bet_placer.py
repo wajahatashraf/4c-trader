@@ -177,6 +177,11 @@ def place_bet(game, bet_to_place, attempt=1, max_attempts=3,
     # ── Build ControlCode ──
     control_code = _get_control_code(bet_type, team)
     game_number = game.get("GameNum")
+    # Forward the matched bone.ag PeriodNumber so F5-MLB / 1H-NBA wagers
+    # land on the partial-game row. game_matcher already filtered on period
+    # via _filter_by_period, so game.get("PeriodNumber") is the period we
+    # want to bet on. Defaults to 0 for full-game matches — same as before.
+    period_number = int(game.get("PeriodNumber") or 0)
 
     if not control_code:
         return _fail(game, bet_to_place, f"Cannot map ControlCode for {bet_type}/{team}",
@@ -205,7 +210,7 @@ def place_bet(game, bet_to_place, attempt=1, max_attempts=3,
     add_to_wager_payload = {
         "subWagerType": sub_wager_type,
         "gameNumber": game_number,
-        "periodNumber": 0,
+        "periodNumber": period_number,
         "chosenTeamIdx": chosen_team_idx,
         "riskAmt": 0,
         "toWinAmt": 0,
@@ -270,7 +275,7 @@ def place_bet(game, bet_to_place, attempt=1, max_attempts=3,
             "FinalLine": final_line,
             "FinalPrice": final_price,
             "GameNum": game_number,
-            "PeriodNumber": 0,
+            "PeriodNumber": period_number,
             "PlayCount": 0,
             "RifTicketNumber": 0,
             "RifWagerNumber": 0,
@@ -285,9 +290,9 @@ def place_bet(game, bet_to_place, attempt=1, max_attempts=3,
     if wgbs_value is not None:
         process_payload["wGBS"] = wgbs_value
 
-    print(f"📦 ProcessTicket: game={game_number}, control={control_code}, "
-          f"line={final_line}, price={format_odds(final_price)}, "
-          f"risk=${risk_amount}, toWin=${to_win_amount}")
+    print(f"📦 ProcessTicket: game={game_number} period={period_number}, "
+          f"control={control_code}, line={final_line}, "
+          f"price={format_odds(final_price)}, risk=${risk_amount}, toWin=${to_win_amount}")
 
     try:
         with lock:
