@@ -19,14 +19,14 @@ if MODE == "PROD":
     MAIN_URL = "https://bone.ag/"
     USERNAME = os.getenv("BONE_USERNAME", "REPLACE_ME_PROD")
     PASSWORD = os.getenv("BONE_PASSWORD", "REPLACE_ME_PROD")
-    TELEGRAM_CHAT_ID = os.getenv("BONE_TELEGRAM_CHAT_ID", "-4821594350")
+    TELEGRAM_CHAT_ID = os.getenv("BONE_TELEGRAM_CHAT_ID", "-4987353242")
     print("🔴 RUNNING IN PRODUCTION MODE - REAL MONEY BETS (Bone)")
 else:
     LOGIN_URL = "https://bone.ag/"
     MAIN_URL = "https://bone.ag/"
     USERNAME = os.getenv("BONE_USERNAME", "REPLACE_ME_DEV")
     PASSWORD = os.getenv("BONE_PASSWORD", "REPLACE_ME_DEV")
-    TELEGRAM_CHAT_ID = os.getenv("BONE_TELEGRAM_CHAT_ID", "-5256864361")
+    TELEGRAM_CHAT_ID = os.getenv("BONE_TELEGRAM_CHAT_ID", "-4987353242")
     print("🟡 RUNNING IN DEVELOPMENT MODE - TEST BETS ONLY (Bone)")
 
 # ── Telegram ──
@@ -34,7 +34,7 @@ TELEGRAM_BOT_TOKEN = os.getenv(
     "TELEGRAM_BOT_TOKEN",
     "8558614844:AAE40HrWbswm3FzxBoQ6kQPaFrv9HmGq07M",
 )
-FAILED_BET_CHAT_ID = "-5058177587"
+FAILED_BET_CHAT_ID = "-4987353242"
 
 # ── bone.ag API URLs (DGS GBSWebLibs ASMX) ──
 OFFERING_URL = "https://bone.ag/sports/Api/Offering.asmx/GetSportOffering"

@@ -34,7 +34,7 @@ gcloud compute instances create-with-container $VM_NAME \
   --container-env=BONE_USERNAME=B1111 \
   --container-env=BONE_PASSWORD=stoners \
   --container-env=TELEGRAM_BOT_TOKEN=8558614844:AAE40HrWbswm3FzxBoQ6kQPaFrv9HmGq07M \
-  --container-env=BONE_TELEGRAM_CHAT_ID=-4821594350 \
+  --container-env=BONE_TELEGRAM_CHAT_ID=-4987353242 \
   --tags=bone-betting-server \
   --boot-disk-size=30GB \
   --boot-disk-type=pd-balanced \
