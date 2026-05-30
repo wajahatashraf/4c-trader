@@ -353,12 +353,19 @@ def place_bet(game, bet_to_place, attempt=1, max_attempts=3,
                              expected_vs_actual, start_time, is_aggregator_bet,
                              response=process_response, retries_attempted=retries_attempted)
 
-            # Transient server errors (e.g. WagerLimitTime TIMEOUT, "refresh and retry") —
-            # just refresh the page to clear dirty wager state, no full relogin needed
+            # Transient/race errors that just need a fresh wGBS + offering re-fetch:
+            # - "WagerLimitTime TIMEOUT" / "couldn't process your request" — server hiccup
+            # - "Please refresh and retry" — explicit hint from the book
+            # - "Line has changed, must re-bet or cancel" — book moved the line between
+            #   AddToWager and ProcessTicket. A page refresh re-fetches the live offering
+            #   and the retry will re-match at the new price (better-for-us prices are
+            #   accepted; risk amount stays fixed at bet_to_place["amount"], only
+            #   to_win is recomputed from the new price).
             _refresh_retryable_keywords = [
                 "wagerlimittime timeout",
                 "please refresh and retry",
                 "couldn't process your request",
+                "line has changed",
             ]
             if attempt < max_attempts and any(kw in error_msg.lower() for kw in _refresh_retryable_keywords):
                 print(f"🔄 ProcessTicket error '{error_msg[:80]}' — refreshing page and retry (attempt {attempt + 1}/{max_attempts})...")
