@@ -42,28 +42,38 @@ ADD_TO_WAGER_URL = "https://bone.ag/sports/Api/Betting.asmx/AddToWager"
 PROCESS_TICKET_URL = "https://bone.ag/sports/Api/Betting.asmx/ProcessTicket"
 
 # ── Sport configs for bone.ag GetSportOffering API ──
-# Initial values mirror Amapola; verify sportType/sportSubType strings against
-# the live bone.ag offering response before placing real bets. Override via the
-# SPORT_CONFIGS_BONE env var for any league that needs adjustment.
+# Real bone.ag sportType / sportSubType labels (verified live 2026-05-30).
+# Halves / F5 are NOT separate sub-types — they live as additional rows on
+# the parent sub-type with PeriodNumber=1 (full game = 0, 1H/F5 = 1, 2H = 2).
+# So for F5-MLB / 1H-NBA we point at the parent sub-type and the bot filters
+# by PeriodNumber from the seeder's payload.
 #
 # Apex pushes lines for: MLB, F5-MLB, MLB-SERIES, NBA, 1H-NBA, NBA-SERIES,
-# WNBA, NHL, NHL-SERIES, NCAAB, CHAMPIONS-LEAGUE, WORLD-CUP.
+# WNBA, NHL, NHL-SERIES, NCAAB, CHAMPIONS-LEAGUE, WORLD-CUP. Some are not
+# currently offered on bone.ag (offseason / not carried) — they'll resolve
+# to an empty offering response and the bet will fail to match (as expected).
 SPORT_CONFIGS = {
-    "MLB": {"sportType": "Baseball", "sportSubType": "MLB"},
-    "F5-MLB": {"sportType": "Baseball", "sportSubType": "MLB - 1st 5 Innings"},
-    "MLB-SERIES": {"sportType": "Baseball", "sportSubType": "MLB - Series"},
-    "NBA": {"sportType": "Basketball", "sportSubType": "NBA"},
-    "1H-NBA": {"sportType": "Basketball", "sportSubType": "NBA - 1st Half"},
-    "NBA-SERIES": {"sportType": "Basketball", "sportSubType": "NBA - Series"},
-    "WNBA": {"sportType": "Basketball", "sportSubType": "WNBA"},
-    "NCAAB": {"sportType": "Basketball", "sportSubType": "College Basketball"},
-    "NHL": {"sportType": "Hockey", "sportSubType": "NHL"},
-    "NHL-SERIES": {"sportType": "Hockey", "sportSubType": "NHL - Series"},
+    # Baseball
+    "MLB": {"sportType": "Baseball", "sportSubType": "MLB", "period": 0},
+    "F5-MLB": {"sportType": "Baseball", "sportSubType": "MLB", "period": 1},
+    "MLB-SERIES": {"sportType": "Baseball", "sportSubType": "Series", "period": 0},
+    # Basketball
+    "NBA": {"sportType": "Basketball", "sportSubType": "NBA", "period": 0},
+    "1H-NBA": {"sportType": "Basketball", "sportSubType": "NBA", "period": 1},
+    "NBA-SERIES": {"sportType": "Basketball", "sportSubType": "Series", "period": 0},
+    "WNBA": {"sportType": "Basketball", "sportSubType": "WNBA", "period": 0},
+    "NCAAB": {"sportType": "Basketball", "sportSubType": "College Basketball", "period": 0},
+    # Hockey
+    "NHL": {"sportType": "Hockey", "sportSubType": "NHL", "period": 0},
+    "NHL-SERIES": {"sportType": "Hockey", "sportSubType": "Series", "period": 0},
+    # Soccer (3-way; we don't actually emit soccer ML right now, but the
+    # subtype labels are right for spreads/totals).
     "CHAMPIONS-LEAGUE": {
         "sportType": "Soccer",
-        "sportSubType": "UEFA Champions League",
+        "sportSubType": "Concacaf Champions League",
+        "period": 0,
     },
-    "WORLD-CUP": {"sportType": "Soccer", "sportSubType": "FIFA World Cup"},
+    "WORLD-CUP": {"sportType": "Soccer", "sportSubType": "World Cup", "period": 0},
 }
 
 SPORT_ALIASES = {}

@@ -8,14 +8,12 @@ import time
 import monitors
 import session
 from bet_placer import place_bet
-from browser import timed_call_api
-from config import HEALTH_CHECK_INTERVAL, OFFERING_URL
+from config import HEALTH_CHECK_INTERVAL
 from flask import Flask, jsonify, request
 from game_matcher import fetch_live_games, match_game_with_retry
 from monitors import start_ram_monitor
 from odds import format_odds
 from scheduler import START_HOUR, STOP_HOUR, _is_active_hours, _now_central, start_scheduler
-from session import lock
 from telegram import route_notification, send_no_game_notification
 
 app = Flask(__name__)
@@ -182,14 +180,18 @@ def api_live_games():
             "count": len(live_games),
             "games": [
                 {
-                    "GameNum": g_id,
+                    "GameNum": g.get("GameNum"),
+                    "PeriodNumber": g.get("PeriodNumber"),
                     "Team1ID": g.get("Team1ID", ""),
                     "Team2ID": g.get("Team2ID", ""),
+                    "Team1RotNum": g.get("Team1RotNum"),
+                    "Team2RotNum": g.get("Team2RotNum"),
+                    "SportType": g.get("SportType", ""),
                     "SportSubType": g.get("SportSubType", ""),
                     "TotalPoints": g.get("TotalPoints"),
                     "Comments": g.get("Comments", ""),
                 }
-                for g_id, g in live_games.items()
+                for g in live_games
             ],
         })
     except Exception as e:
@@ -210,75 +212,6 @@ def api_health_status():
         "server_active": _is_active_hours(),
         "current_time_central": now_str,
     })
-
-
-@app.route("/api/debug-offering", methods=["GET"])
-def api_debug_offering():
-    """Probe bone.ag's GetSportOffering for an arbitrary sportType /
-    sportSubType combination so we can discover the correct labels.
-
-    Examples:
-      /api/debug-offering?sportType=Baseball
-      /api/debug-offering?sportType=Baseball&sportSubType=MLB
-      /api/debug-offering?sportType=Baseball&sportSubType=MLB%20-%201st%205%20Innings
-    """
-    sport_type = request.args.get("sportType", "")
-    sport_sub_type = request.args.get("sportSubType", "")
-    payload = {
-        "sportType": sport_type,
-        "sportSubType": sport_sub_type,
-        "wagerType": "Straight Bet",
-        "hoursAdjustment": 0,
-        "gameNum": None,
-        "parentGameNum": None,
-        "periodNumber": None,
-        "requestMode": None,
-        "teaserName": "",
-    }
-    try:
-        with lock:
-            _, raw, dur = timed_call_api(
-                session.driver, session.current_token, OFFERING_URL, payload
-            )
-        import json as _json
-
-        try:
-            parsed = _json.loads(raw)
-            game_lines = (
-                parsed.get("d", {}).get("Data", {}).get("GameLines", []) or []
-            )
-            sample = []
-            seen_subtypes = set()
-            for g in game_lines:
-                st = g.get("SportSubType")
-                seen_subtypes.add(st)
-                if len(sample) < 10:
-                    sample.append({
-                        "GameNum": g.get("GameNum"),
-                        "Team1ID": g.get("Team1ID"),
-                        "Team2ID": g.get("Team2ID"),
-                        "SportType": g.get("SportType"),
-                        "SportSubType": st,
-                        "Team1RotNum": g.get("Team1RotNum"),
-                        "Team2RotNum": g.get("Team2RotNum"),
-                    })
-            return jsonify({
-                "sportType": sport_type,
-                "sportSubType": sport_sub_type,
-                "duration_s": round(dur, 3),
-                "game_count": len(game_lines),
-                "distinct_sub_types": sorted(s for s in seen_subtypes if s),
-                "sample": sample,
-            })
-        except Exception:
-            return jsonify({
-                "sportType": sport_type,
-                "sportSubType": sport_sub_type,
-                "duration_s": round(dur, 3),
-                "raw": raw[:4000],
-            })
-    except Exception as e:
-        return jsonify({"error": str(e)}), 500
 
 
 @app.route("/", methods=["GET"])
