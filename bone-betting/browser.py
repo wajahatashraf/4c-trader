@@ -312,14 +312,13 @@ def create_driver(headless=True, max_retries=10):
             print("[*] Website opened")
             time.sleep(0.5)
 
-            # NOTE: bone.ag is on the DGS GBSWebLibs platform like betamapola.com,
-            # so the default DGS login form uses input IDs `account`, `password`
-            # and submit button ID `LogInAccount`. If bone.ag has a customized
-            # login skin, run a one-time manual capture against the live login
-            # page and adjust these selectors (and the JWT extraction rules in
-            # extract_jwt_from_network_logs) accordingly.
+            # bone.ag's public login form uses ids `customerId`, `password`,
+            # `submitBtn`. The submit button is wired to `authenticate()` via
+            # the form's onsubmit handler. (The agent panel uses different
+            # ids — `customerID1` / `password1` on a hidden frmAgent form —
+            # we deliberately ignore that here.)
             username_input = wait.until(
-                EC.visibility_of_element_located((By.ID, "account"))
+                EC.visibility_of_element_located((By.ID, "customerId"))
             )
             username_input.clear()
             username_input.send_keys(USERNAME)
@@ -330,7 +329,7 @@ def create_driver(headless=True, max_retries=10):
             password_input.send_keys(PASSWORD)
             print("[*] Password entered")
 
-            submit_btn = driver.find_element(By.ID, "LogInAccount")
+            submit_btn = driver.find_element(By.ID, "submitBtn")
             driver.execute_script("arguments[0].click();", submit_btn)
             print("[*] Login submitted")
             time.sleep(1.5)
