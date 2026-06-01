@@ -45,27 +45,70 @@ def odds_within_tolerance(new_odds, old_odds, tolerance=3):
 # ═══════════════════════════════════════════════════════════════
 
 def extract_max_wager_limit(error_text):
-    """Parse bone.ag's max-wager error format and return the limit as a float.
+    """Parse bone.ag's max-wager error and return the effective cap.
 
-    Examples it handles:
-      "Wager - Exceeds maximum wager amount for 3,002 the limit is: 1,000.00 (…)"
-      "Exceeds maximum wager amount. The limit is: $500"
+    bone.ag emits two distinct shapes for this error:
 
-    Returns the limit (1000.0, 500.0, ...) or None if no parseable limit found.
+      Shape A (account-wide max for the wager type):
+        "Exceeds maximum wager amount for 3,002 the limit is: 1,000.00"
+        → "for X" is the rejected amount, "the limit is: Y" is the cap.
+        → Effective cap = Y.
+
+      Shape B (limit shrinks because of prior wagers on the same game):
+        "Exceeds maximum wager amount for 603 [Considering previous wagers
+         on this game] the limit is: 5,000.00"
+        → "for X" is what we can still place RIGHT NOW (gross_limit minus
+          already-wagered), "the limit is: Y" is the gross_limit (misleading
+          if used naively — retrying at Y would just hit the same error).
+        → Effective cap = X (smaller of the two).
+
+    Strategy: pull both numbers when present and return the smaller. That
+    lands on Y in shape A and X in shape B without needing to detect the
+    qualifier text. Also handles "exceeds your account setting limit of X"
+    (paradise-style phrasing) as a single-number fallback.
+
+    Returns the effective cap (float) or None if nothing parseable.
     """
     if not error_text:
         return None
-    m = re.search(
-        r"the\s+limit\s+is\s*:?\s*\$?\s*([\d,]+(?:\.\d+)?)",
-        str(error_text),
-        re.IGNORECASE,
+    text = str(error_text)
+
+    candidates = []
+
+    for_match = re.search(
+        r"exceeds\s+maximum\s+wager\s+amount\s+for\s+\$?\s*([\d,]+(?:\.\d+)?)",
+        text, re.IGNORECASE,
     )
-    if not m:
+    if for_match:
+        try:
+            candidates.append(float(for_match.group(1).replace(",", "")))
+        except ValueError:
+            pass
+
+    limit_match = re.search(
+        r"the\s+limit\s+is\s*:?\s*\$?\s*([\d,]+(?:\.\d+)?)",
+        text, re.IGNORECASE,
+    )
+    if limit_match:
+        try:
+            candidates.append(float(limit_match.group(1).replace(",", "")))
+        except ValueError:
+            pass
+
+    if not candidates:
+        paradise_match = re.search(
+            r"exceeds\s+your\s+account\s+setting\s+limit\s+of\s+\$?\s*([\d,]+(?:\.\d+)?)",
+            text, re.IGNORECASE,
+        )
+        if paradise_match:
+            try:
+                candidates.append(float(paradise_match.group(1).replace(",", "")))
+            except ValueError:
+                pass
+
+    if not candidates:
         return None
-    try:
-        return float(m.group(1).replace(",", ""))
-    except ValueError:
-        return None
+    return min(candidates)
 
 
 # ═══════════════════════════════════════════════════════════════
