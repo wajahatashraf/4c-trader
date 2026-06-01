@@ -74,6 +74,9 @@ SPORT_CONFIGS = {
         "period": 0,
     },
     "WORLD-CUP": {"sportType": "Soccer", "sportSubType": "World Cup", "period": 0},
+    # Fighting — UFC bouts are moneyline-only (handicap=None). Labels mirror
+    # amapola-betting (same DGS GBSWebLibs family as bone.ag).
+    "UFC": {"sportType": "Fighting", "sportSubType": "UFC", "period": 0},
 }
 
 SPORT_ALIASES = {}
