@@ -61,11 +61,13 @@ deploy() {
     # Use create-or-update pattern. `jobs describe` returns 0 if it exists.
     if gcloud run jobs describe "${JOB_NAME}" --region="${REGION}" --project="${PROJECT_ID}" >/dev/null 2>&1; then
         VERB="update"
+        VERB_HUMAN="Updating"
     else
         VERB="create"
+        VERB_HUMAN="Creating"
     fi
 
-    echo "==> ${VERB^}ing Cloud Run job"
+    echo "==> ${VERB_HUMAN} Cloud Run job"
     gcloud run jobs "${VERB}" "${JOB_NAME}" \
         --image="${IMAGE}" \
         --region="${REGION}" \
