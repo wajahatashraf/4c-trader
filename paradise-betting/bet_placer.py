@@ -6,6 +6,7 @@
 import json
 import time
 
+import report_log
 from browser import timed_call_api
 from config import ADD_BET_URL, SAVE_BET_URL, CONFIRM_BET_URL
 from game_matcher import fetch_live_games, match_game_with_retry
@@ -128,7 +129,8 @@ def place_bet(game, bet_to_place, attempt=1, max_attempts=3,
         print(f"❌ AddBet API failed: {err}")
         if attempt < max_attempts and ("AUTH_EXPIRED" in err or "SERVER_500" in err):
             return _relogin_and_retry(game, bet_to_place, sport_name, attempt, max_attempts,
-                                      start_time, is_aggregator_bet, retries_attempted=retries_attempted)
+                                      start_time, is_aggregator_bet, retries_attempted=retries_attempted,
+                                      trigger=f"AddBet API: {err}")
         return _fail(game, bet_to_place, f"AddBet error: {err}",
                      expected_vs_actual, start_time, is_aggregator_bet,
                      retries_attempted=retries_attempted)
@@ -138,7 +140,8 @@ def place_bet(game, bet_to_place, attempt=1, max_attempts=3,
             print("❌ AddBet returned empty response")
             if attempt < max_attempts:
                 return _relogin_and_retry(game, bet_to_place, sport_name, attempt, max_attempts,
-                                          start_time, is_aggregator_bet, retries_attempted=retries_attempted)
+                                          start_time, is_aggregator_bet, retries_attempted=retries_attempted,
+                                          trigger="AddBet empty response")
             return _fail(game, bet_to_place, "AddBet returned empty response",
                          expected_vs_actual, start_time, is_aggregator_bet,
                          retries_attempted=retries_attempted)
@@ -231,7 +234,8 @@ def place_bet(game, bet_to_place, attempt=1, max_attempts=3,
         print(f"❌ AddBet response parse error: {e}")
         if attempt < max_attempts:
             return _relogin_and_retry(game, bet_to_place, sport_name, attempt, max_attempts,
-                                      start_time, is_aggregator_bet, retries_attempted=retries_attempted)
+                                      start_time, is_aggregator_bet, retries_attempted=retries_attempted,
+                                      trigger=f"AddBet parse error: {e}")
         return _fail(game, bet_to_place, f"AddBet parse error: {e}",
                      expected_vs_actual, start_time, is_aggregator_bet,
                      retries_attempted=retries_attempted)
@@ -256,7 +260,8 @@ def place_bet(game, bet_to_place, attempt=1, max_attempts=3,
         print(f"❌ SaveBet API failed: {err}")
         if attempt < max_attempts and ("AUTH_EXPIRED" in err or "SERVER_500" in err):
             return _relogin_and_retry(game, bet_to_place, sport_name, attempt, max_attempts,
-                                      start_time, is_aggregator_bet, retries_attempted=retries_attempted)
+                                      start_time, is_aggregator_bet, retries_attempted=retries_attempted,
+                                      trigger=f"SaveBet API: {err}")
         return _fail(game, bet_to_place, f"SaveBet error: {err}",
                      expected_vs_actual, start_time, is_aggregator_bet,
                      retries_attempted=retries_attempted)
@@ -267,7 +272,8 @@ def place_bet(game, bet_to_place, attempt=1, max_attempts=3,
             print("❌ SaveBet returned empty response")
             if attempt < max_attempts:
                 return _relogin_and_retry(game, bet_to_place, sport_name, attempt, max_attempts,
-                                          start_time, is_aggregator_bet, retries_attempted=retries_attempted)
+                                          start_time, is_aggregator_bet, retries_attempted=retries_attempted,
+                                          trigger="SaveBet empty response")
             return _fail(game, bet_to_place, "SaveBet returned empty response",
                          expected_vs_actual, start_time, is_aggregator_bet,
                          retries_attempted=retries_attempted)
@@ -583,7 +589,8 @@ def place_bet(game, bet_to_place, attempt=1, max_attempts=3,
         print(f"❌ Exception placing bet: {e}")
         if attempt < max_attempts:
             return _relogin_and_retry(game, bet_to_place, sport_name, attempt, max_attempts,
-                                      start_time, is_aggregator_bet, retries_attempted=retries_attempted)
+                                      start_time, is_aggregator_bet, retries_attempted=retries_attempted,
+                                      trigger=f"Exception placing bet: {e}")
         return _fail(game, bet_to_place, str(e), expected_vs_actual, start_time, is_aggregator_bet,
                      retries_attempted=retries_attempted)
 
@@ -675,9 +682,13 @@ def _refresh_and_match(game, bet_to_place, is_aggregator_bet):
 
 
 def _relogin_and_retry(game, bet_to_place, sport_name, attempt, max_attempts,
-                       start_time, is_aggregator_bet, retries_attempted=None):
+                       start_time, is_aggregator_bet, retries_attempted=None,
+                       trigger=""):
     """Relogin, refresh game, retry place_bet."""
     print(f"🔄 Relogin and retry (attempt {attempt + 1}/{max_attempts})")
+    report_log.emit("slow_step", kind="relogin", trigger=trigger,
+                    attempt=attempt, max_attempts=max_attempts,
+                    elapsed_so_far_s=round(time.time() - start_time, 3) if start_time else None)
     relogin()
     time.sleep(1.5)
     refreshed = _refresh_and_match(game, bet_to_place, is_aggregator_bet)

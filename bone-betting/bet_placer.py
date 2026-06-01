@@ -6,6 +6,7 @@
 import json
 import time
 
+import report_log
 from browser import timed_call_api, refresh_page
 from config import PROCESS_TICKET_URL, ADD_TO_WAGER_URL
 from game_matcher import match_game_with_retry
@@ -239,7 +240,8 @@ def place_bet(game, bet_to_place, attempt=1, max_attempts=3,
             # If auth expired, relogin and retry the whole flow
             if attempt < max_attempts and (session_expired or any(kw in err_msg.lower() for kw in ("session", "expired", "login"))):
                 return _relogin_and_retry(game, bet_to_place, sport_name, attempt, max_attempts,
-                                          start_time, is_aggregator_bet, retries_attempted=retries_attempted)
+                                          start_time, is_aggregator_bet, retries_attempted=retries_attempted,
+                                          trigger=f"AddToWager: {err_msg}")
             return _fail(game, bet_to_place, f"AddToWager error: {err_msg}",
                          expected_vs_actual, start_time, is_aggregator_bet,
                          retries_attempted=retries_attempted)
@@ -251,7 +253,8 @@ def place_bet(game, bet_to_place, attempt=1, max_attempts=3,
         print(f"❌ AddToWager API failed: {err}")
         if attempt < max_attempts and ("AUTH_EXPIRED" in err or "SERVER_500" in err):
             return _relogin_and_retry(game, bet_to_place, sport_name, attempt, max_attempts,
-                                      start_time, is_aggregator_bet, retries_attempted=retries_attempted)
+                                      start_time, is_aggregator_bet, retries_attempted=retries_attempted,
+                                      trigger=f"AddToWager API: {err}")
         return _fail(game, bet_to_place, f"AddToWager error: {err}",
                      expected_vs_actual, start_time, is_aggregator_bet,
                      retries_attempted=retries_attempted)
@@ -304,7 +307,8 @@ def place_bet(game, bet_to_place, attempt=1, max_attempts=3,
         print(f"❌ ProcessTicket API failed: {err}")
         if attempt < max_attempts and ("AUTH_EXPIRED" in err or "SERVER_500" in err):
             return _relogin_and_retry(game, bet_to_place, sport_name, attempt, max_attempts,
-                                      start_time, is_aggregator_bet, retries_attempted=retries_attempted)
+                                      start_time, is_aggregator_bet, retries_attempted=retries_attempted,
+                                      trigger=f"ProcessTicket API: {err}")
         return _fail(game, bet_to_place, f"ProcessTicket error: {err}",
                      expected_vs_actual, start_time, is_aggregator_bet,
                      retries_attempted=retries_attempted)
@@ -314,7 +318,8 @@ def place_bet(game, bet_to_place, attempt=1, max_attempts=3,
             print("❌ ProcessTicket returned empty response")
             if attempt < max_attempts:
                 return _relogin_and_retry(game, bet_to_place, sport_name, attempt, max_attempts,
-                                          start_time, is_aggregator_bet, retries_attempted=retries_attempted)
+                                          start_time, is_aggregator_bet, retries_attempted=retries_attempted,
+                                          trigger="ProcessTicket returned empty response")
             return _fail(game, bet_to_place, "ProcessTicket returned empty response",
                          expected_vs_actual, start_time, is_aggregator_bet,
                          retries_attempted=retries_attempted)
@@ -333,7 +338,8 @@ def place_bet(game, bet_to_place, attempt=1, max_attempts=3,
             if attempt < max_attempts and pt_session_expired:
                 print("🔑 ProcessTicket: SessionExpired=true — relogin and retry")
                 return _relogin_and_retry(game, bet_to_place, sport_name, attempt, max_attempts,
-                                          start_time, is_aggregator_bet, retries_attempted=retries_attempted)
+                                          start_time, is_aggregator_bet, retries_attempted=retries_attempted,
+                                          trigger=f"ProcessTicket SessionExpired: {error_msg}")
 
             # "already processed" — bet likely went through, don't retry or relogin
             if "already processed" in error_msg.lower():
@@ -376,14 +382,16 @@ def place_bet(game, bet_to_place, attempt=1, max_attempts=3,
                 print(f"🔄 ProcessTicket error '{error_msg[:80]}' — refreshing page and retry (attempt {attempt + 1}/{max_attempts})...")
                 time.sleep(1)
                 return _refresh_page_and_retry(game, bet_to_place, sport_name, attempt, max_attempts,
-                                               start_time, is_aggregator_bet, retries_attempted=retries_attempted)
+                                               start_time, is_aggregator_bet, retries_attempted=retries_attempted,
+                                               trigger=f"ProcessTicket: {error_msg}")
 
             # Any other unknown error — relogin and retry as last resort
             if attempt < max_attempts:
                 print(f"🔄 ProcessTicket error '{error_msg[:80]}' — relogin and retry (attempt {attempt + 1}/{max_attempts})...")
                 time.sleep(1)
                 return _relogin_and_retry(game, bet_to_place, sport_name, attempt, max_attempts,
-                                          start_time, is_aggregator_bet, retries_attempted=retries_attempted)
+                                          start_time, is_aggregator_bet, retries_attempted=retries_attempted,
+                                          trigger=f"ProcessTicket: {error_msg}")
 
             return _fail(game, bet_to_place, error_msg,
                          expected_vs_actual, start_time, is_aggregator_bet,
@@ -451,7 +459,8 @@ def place_bet(game, bet_to_place, attempt=1, max_attempts=3,
         traceback.print_exc()
         if attempt < max_attempts:
             return _relogin_and_retry(game, bet_to_place, sport_name, attempt, max_attempts,
-                                      start_time, is_aggregator_bet, retries_attempted=retries_attempted)
+                                      start_time, is_aggregator_bet, retries_attempted=retries_attempted,
+                                      trigger=f"Exception placing bet: {e}")
         return _fail(game, bet_to_place, str(e), expected_vs_actual, start_time, is_aggregator_bet,
                      retries_attempted=retries_attempted)
 
@@ -523,11 +532,15 @@ def _build_mismatch_error(mismatch):
 
 
 def _refresh_page_and_retry(game, bet_to_place, sport_name, attempt, max_attempts,
-                            start_time, is_aggregator_bet, retries_attempted=None):
+                            start_time, is_aggregator_bet, retries_attempted=None,
+                            trigger=""):
     """Refresh the page (clean GET) to clear dirty wager state, then retry the full flow."""
     import session
 
     print(f"🔄 Page refresh and retry (attempt {attempt + 1}/{max_attempts})")
+    report_log.emit("slow_step", kind="page_refresh", trigger=trigger,
+                    attempt=attempt, max_attempts=max_attempts,
+                    elapsed_so_far_s=round(time.time() - start_time, 3) if start_time else None)
     with lock:
         if session.driver is not None:
             refresh_page(session.driver)
@@ -547,8 +560,12 @@ def _refresh_page_and_retry(game, bet_to_place, sport_name, attempt, max_attempt
 
 
 def _relogin_and_retry(game, bet_to_place, sport_name, attempt, max_attempts,
-                       start_time, is_aggregator_bet, retries_attempted=None):
+                       start_time, is_aggregator_bet, retries_attempted=None,
+                       trigger=""):
     print(f"🔄 Relogin and retry (attempt {attempt + 1}/{max_attempts})")
+    report_log.emit("slow_step", kind="relogin", trigger=trigger,
+                    attempt=attempt, max_attempts=max_attempts,
+                    elapsed_so_far_s=round(time.time() - start_time, 3) if start_time else None)
     relogin()
     time.sleep(1.5)
     refreshed, mismatch = _refresh_and_match(game, bet_to_place, is_aggregator_bet)
