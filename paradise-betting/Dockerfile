@@ -56,6 +56,7 @@ COPY odds.py .
 COPY session.py .
 COPY telegram.py .
 COPY scheduler.py .
+COPY report_log.py .
 
 # Expose port
 EXPOSE 5013
