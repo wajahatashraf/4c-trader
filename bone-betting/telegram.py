@@ -126,6 +126,50 @@ def send_bet_success_notification(game, bet_to_place, save_response,
     send_telegram_message(msg)
 
 
+def send_bet_lower_limit_notification(game, original_bet, save_response,
+                                      original_amount, placed_amount, max_limit,
+                                      expected_vs_actual=None, time_taken=None,
+                                      retries_attempted=None):
+    """Notify when bone capped our requested amount and we successfully placed
+    the bet at the book's stated limit instead."""
+    visitor, home = _get_team_names(game)
+    bet_type = original_bet.get("type", "").upper()
+    team = original_bet.get("team", "")
+    odds = _fmt_odds(original_bet.get("odds"))
+    handicap = original_bet.get("handicap", "")
+    match_id = game.get("GameNum", "unknown")
+
+    msg = "🎯 <b>BET PLACED — REDUCED AMOUNT (AM)</b>\n"
+    msg += f"Match ID: {match_id}\n"
+    msg += f"Game: {visitor} @ {home}\n"
+    msg += f"Bet Type: {bet_type}\n"
+    msg += f"Bet: {team} {handicap} {odds}\n"
+    msg += f"💸 Requested: ${original_amount:,.2f} → Placed: ${placed_amount:,.2f}\n"
+    msg += f"🚫 Book limit: ${max_limit:,.2f}\n"
+
+    if expected_vs_actual:
+        msg += (
+            f"Old Odds: {_fmt_odds(expected_vs_actual.get('expected_odds'))} | "
+            f"New Odds: {_fmt_odds(expected_vs_actual.get('actual_odds'))}\n"
+        )
+
+    ticket = save_response.get("TicketNumber")
+    if ticket:
+        msg += f"🎫 Ticket: {ticket}\n"
+
+    bets = save_response.get("Bets", [])
+    if bets:
+        msg += f"💰 Risk: ${bets[0].get('Risk', '')} | Win: ${bets[0].get('Win', '')}\n"
+
+    if time_taken is not None:
+        msg += f"⏱️ Time: {time_taken:.2f}s\n"
+
+    if retries_attempted is not None:
+        msg += f"🔁 Retried {retries_attempted}x"
+
+    route_notification(msg, original_amount)
+
+
 def send_bet_failure_notification(game, bet_to_place, error_details,
                                   expected_vs_actual=None, time_taken=None,
                                   is_aggregator_bet=False, retries_attempted=None):

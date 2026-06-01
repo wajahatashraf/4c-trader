@@ -10,9 +10,15 @@ import report_log
 from browser import timed_call_api, refresh_page
 from config import PROCESS_TICKET_URL, ADD_TO_WAGER_URL
 from game_matcher import match_game_with_retry
-from odds import normalize_team, extract_line_data, format_odds, odds_within_tolerance
+from odds import (
+    normalize_team, extract_line_data, format_odds, odds_within_tolerance,
+    extract_max_wager_limit,
+)
 from session import lock, relogin
-from telegram import send_bet_success_notification, send_bet_failure_notification
+from telegram import (
+    send_bet_success_notification, send_bet_failure_notification,
+    send_bet_lower_limit_notification,
+)
 
 
 # ═══════════════════════════════════════════════════════════════
@@ -125,7 +131,8 @@ def _calculate_to_win(risk_amount, american_odds):
 # ═══════════════════════════════════════════════════════════════
 
 def place_bet(game, bet_to_place, attempt=1, max_attempts=3,
-              start_time=None, is_aggregator_bet=False, retries_attempted=None):
+              start_time=None, is_aggregator_bet=False, retries_attempted=None,
+              suppress_notifications=False):
     """
     Place a bet on bone.ag via a single ProcessTicket call.
     """
@@ -348,6 +355,20 @@ def place_bet(game, bet_to_place, attempt=1, max_attempts=3,
                              expected_vs_actual, start_time, is_aggregator_bet,
                              response=process_response, retries_attempted=retries_attempted)
 
+            # "Exceeds maximum wager amount … the limit is: <X>" — book is telling us
+            # the cap. Retry once at exactly that limit so a smaller bet still lands.
+            # Only triggers when the error contains a parseable limit value; if the
+            # book ever sends a max-wager error without a number, falls through to the
+            # non-retryable branch below.
+            if "maximum wager amount" in error_msg.lower() or "exceeds your account setting limit" in error_msg.lower():
+                limit_result = _handle_max_wager_limit_retry(
+                    error_msg, game, bet_to_place,
+                    expected_vs_actual, start_time, is_aggregator_bet,
+                    retries_attempted=retries_attempted,
+                )
+                if limit_result is not None:
+                    return limit_result
+
             # Non-retryable errors — fail immediately, no point retrying with same params
             _non_retryable_keywords = [
                 "below minimum wager",
@@ -445,12 +466,13 @@ def place_bet(game, bet_to_place, attempt=1, max_attempts=3,
             "confirm_response": process_response,
         }
         time_taken = time.time() - start_time if start_time else None
-        send_bet_success_notification(
-            game, bet_to_place, compat_save_response,
-            expected_vs_actual if odds_changed else None,
-            time_taken, is_aggregator_bet=is_aggregator_bet,
-            retries_attempted=retries_attempted,
-        )
+        if not suppress_notifications:
+            send_bet_success_notification(
+                game, bet_to_place, compat_save_response,
+                expected_vs_actual if odds_changed else None,
+                time_taken, is_aggregator_bet=is_aggregator_bet,
+                retries_attempted=retries_attempted,
+            )
         return result
 
     except Exception as e:
@@ -556,6 +578,65 @@ def _refresh_page_and_retry(game, bet_to_place, sport_name, attempt, max_attempt
     error_msg = _build_mismatch_error(mismatch)
     return _fail(game, bet_to_place, error_msg,
                  start_time=start_time, is_aggregator_bet=is_aggregator_bet,
+                 retries_attempted=retries_attempted)
+
+
+def _handle_max_wager_limit_retry(error_msg, game, bet_to_place,
+                                  expected_vs_actual, start_time,
+                                  is_aggregator_bet, retries_attempted=None):
+    """Handle bone.ag 'Exceeds maximum wager amount … the limit is: X' by retrying
+    once at exactly the parsed limit X.
+
+    Returns the inner place_bet result on success/fail, or None if the error
+    message didn't contain a parseable limit (caller falls through to
+    non-retryable handling).
+    """
+    max_limit = extract_max_wager_limit(error_msg)
+    if max_limit is None or max_limit <= 0:
+        return None
+
+    original_amount = bet_to_place.get("amount", 0)
+    try:
+        original_amount_f = float(original_amount)
+    except (TypeError, ValueError):
+        original_amount_f = 0.0
+
+    if original_amount_f and max_limit >= original_amount_f:
+        # Book limit is at-or-above what we already tried — retrying at the
+        # same amount would just hit the same error. Bail and let upstream fail.
+        return None
+
+    retry_amount = round(max_limit, 2)
+    print(f"💡 Book max-wager limit is ${max_limit:,.2f} (requested ${original_amount_f:,.2f}) "
+          f"— retrying once at ${retry_amount:,.2f}")
+    report_log.emit("slow_step", kind="max_wager_limit_retry",
+                    trigger=error_msg, requested=original_amount_f,
+                    limit=max_limit,
+                    elapsed_so_far_s=round(time.time() - start_time, 3) if start_time else None)
+
+    adjusted = dict(bet_to_place, amount=retry_amount)
+    result = place_bet(game, adjusted, attempt=1, max_attempts=3,
+                       start_time=start_time, is_aggregator_bet=is_aggregator_bet,
+                       retries_attempted=retries_attempted,
+                       suppress_notifications=True)
+
+    if result.get("success"):
+        time_taken = time.time() - start_time if start_time else None
+        send_bet_lower_limit_notification(
+            game, bet_to_place, result.get("save_response", {}),
+            original_amount_f, retry_amount, max_limit,
+            expected_vs_actual=expected_vs_actual,
+            time_taken=time_taken,
+            retries_attempted=retries_attempted,
+        )
+        return result
+
+    # Retry failed — surface the original max-wager failure so the existing
+    # failure notification path fires with the right error message and amount.
+    return _fail(game, bet_to_place,
+                 f"Max-wager retry failed: book limit ${max_limit:,.2f}, "
+                 f"retry error: {result.get('error', '')[:160]}",
+                 expected_vs_actual, start_time, is_aggregator_bet,
                  retries_attempted=retries_attempted)
 
 

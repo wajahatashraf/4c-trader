@@ -3,6 +3,8 @@
 # Odds math, team normalization, line data extraction
 # ─────────────────────────────────────────────────────────────
 
+import re
+
 
 # ═══════════════════════════════════════════════════════════════
 #  ODDS MATH
@@ -36,6 +38,34 @@ def odds_within_tolerance(new_odds, old_odds, tolerance=3):
     if new_val >= old_val:
         return False
     return abs(subtract_odds(new_val, old_val)) <= tolerance
+
+
+# ═══════════════════════════════════════════════════════════════
+#  BOOK ERROR PARSING
+# ═══════════════════════════════════════════════════════════════
+
+def extract_max_wager_limit(error_text):
+    """Parse bone.ag's max-wager error format and return the limit as a float.
+
+    Examples it handles:
+      "Wager - Exceeds maximum wager amount for 3,002 the limit is: 1,000.00 (…)"
+      "Exceeds maximum wager amount. The limit is: $500"
+
+    Returns the limit (1000.0, 500.0, ...) or None if no parseable limit found.
+    """
+    if not error_text:
+        return None
+    m = re.search(
+        r"the\s+limit\s+is\s*:?\s*\$?\s*([\d,]+(?:\.\d+)?)",
+        str(error_text),
+        re.IGNORECASE,
+    )
+    if not m:
+        return None
+    try:
+        return float(m.group(1).replace(",", ""))
+    except ValueError:
+        return None
 
 
 # ═══════════════════════════════════════════════════════════════
