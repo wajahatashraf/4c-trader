@@ -9,7 +9,8 @@ import monitors
 import report_log
 import session
 from bet_placer import place_bet
-from config import HEALTH_CHECK_INTERVAL
+from browser import timed_call_api
+from config import HEALTH_CHECK_INTERVAL, OFFERING_URL
 from flask import Flask, jsonify, request
 from game_matcher import fetch_live_games, match_game_with_retry
 from monitors import start_ram_monitor
@@ -289,6 +290,84 @@ def api_live_games():
                 for g in live_games
             ],
         })
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+
+@app.route("/api/debug-offering", methods=["GET"])
+def api_debug_offering():
+    """Probe bone.ag's GetSportOffering for an arbitrary sportType /
+    sportSubType combination so we can discover the correct labels and
+    inspect the full field set on each GameLine row (e.g. for 3-way / draw
+    odds on soccer).
+
+    Examples:
+      /api/debug-offering?sportType=Soccer&sportSubType=World+Cup
+      /api/debug-offering?sportType=Tennis&sportSubType=ATP
+    """
+    import json as _json
+
+    sport_type = request.args.get("sportType", "")
+    sport_sub_type = request.args.get("sportSubType", "")
+    payload = {
+        "sportType": sport_type,
+        "sportSubType": sport_sub_type,
+        "wagerType": "Straight Bet",
+        "hoursAdjustment": 0,
+        "gameNum": None,
+        "parentGameNum": None,
+        "periodNumber": None,
+        "requestMode": None,
+        "teaserName": "",
+    }
+    try:
+        with session.lock:
+            _, raw, dur = timed_call_api(
+                session.driver, session.current_token, OFFERING_URL, payload
+            )
+
+        try:
+            parsed = _json.loads(raw)
+            game_lines = (
+                parsed.get("d", {}).get("Data", {}).get("GameLines", []) or []
+            )
+            seen_subtypes = set()
+            for g in game_lines:
+                seen_subtypes.add(g.get("SportSubType"))
+
+            first_row_full = game_lines[0] if game_lines else None
+            sample = []
+            for g in game_lines[:5]:
+                sample.append({
+                    "GameNum": g.get("GameNum"),
+                    "PeriodNumber": g.get("PeriodNumber"),
+                    "Team1RotNum": g.get("Team1RotNum"),
+                    "Team2RotNum": g.get("Team2RotNum"),
+                    "Team1ID": g.get("Team1ID"),
+                    "Team2ID": g.get("Team2ID"),
+                    "SportType": g.get("SportType"),
+                    "SportSubType": g.get("SportSubType"),
+                })
+            return jsonify({
+                "sportType": sport_type,
+                "sportSubType": sport_sub_type,
+                "duration_s": round(dur, 3),
+                "game_count": len(game_lines),
+                "distinct_sub_types": sorted(s for s in seen_subtypes if s),
+                "sample": sample,
+                "first_row_keys": (
+                    sorted(first_row_full.keys()) if first_row_full else []
+                ),
+                "first_row_full": first_row_full,
+            })
+        except Exception as parse_err:
+            return jsonify({
+                "sportType": sport_type,
+                "sportSubType": sport_sub_type,
+                "duration_s": round(dur, 3),
+                "raw_preview": raw[:2000] if isinstance(raw, str) else str(raw)[:2000],
+                "parse_error": str(parse_err),
+            }), 200
     except Exception as e:
         return jsonify({"error": str(e)}), 500
 
