@@ -74,9 +74,23 @@ SPORT_CONFIGS = {
         "period": 0,
     },
     "WORLD-CUP": {"sportType": "Soccer", "sportSubType": "World Cup", "period": 0},
-    # Fighting — UFC bouts are moneyline-only (handicap=None). Labels mirror
-    # amapola-betting (same DGS GBSWebLibs family as bone.ag).
-    "UFC": {"sportType": "Fighting", "sportSubType": "UFC", "period": 0},
+    "INTERNATIONAL-FRIENDLIES": {
+        "sportType": "Soccer",
+        "sportSubType": "International Friendlies",
+        "period": 0,
+    },
+    # MMA — bone.ag uses sportType="Mixed Martial Arts" (NOT "Fighting" — the
+    # amapola label, which returned 0 games here). Verified live via the
+    # GetSportOffering request payload bone.ag's own UI makes. UFC bouts are
+    # moneyline-only (handicap=None). UFCMMA is the seeder's name for this
+    # market — kept as an alias so payloads route correctly without an APEX
+    # change.
+    "UFC":    {"sportType": "Mixed Martial Arts", "sportSubType": "UFC", "period": 0},
+    "UFCMMA": {"sportType": "Mixed Martial Arts", "sportSubType": "UFC", "period": 0},
+    # Golf — PGA Matchups market (head-to-head player-vs-player props). Add
+    # GOLF and PGA-MATCHUPS as keys so the seeder can use either naming.
+    "GOLF":          {"sportType": "Golf", "sportSubType": "PGA Matchups", "period": 0},
+    "PGA-MATCHUPS":  {"sportType": "Golf", "sportSubType": "PGA Matchups", "period": 0},
     # Tennis — singles main tour. ATP = men, WTA = women. Spread (games),
     # Moneyline, Totals (games). Sub-type labels mirror bone.ag's left-nav UI
     # (TENNIS-ATP / TENNIS-WTA). If sportType="Tennis" turns out wrong, override
