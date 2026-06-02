@@ -11,9 +11,33 @@ import time
 import psutil
 
 from browser import timed_call_api
-from config import HEALTH_CHECK_INTERVAL, RAM_CHECK_INTERVAL, RAM_CRITICAL, OFFERING_URL
+from config import (
+    HEALTH_CHECK_INTERVAL,
+    RAM_CHECK_INTERVAL,
+    RAM_CRITICAL,
+    OFFERING_URL,
+    BETTING_PROBE_ENABLED,
+    BETTING_PROBE_URL,
+    BETTING_PROBE_PAYLOAD,
+)
 from session import lock, _safe_relogin, kill_zombie_chromes
 from telegram import send_telegram_message
+
+
+# bone.ag returns this when the JWT was kicked by another login. Only shows
+# on write-side endpoints — read-side GetSportOffering looks healthy after
+# a takeover.
+_TAKEOVER_PHRASES = (
+    "another user has taken over your session",
+    "another user has taken over",
+)
+
+
+def _looks_like_takeover(msg) -> bool:
+    if not msg:
+        return False
+    low = str(msg).lower()
+    return any(p in low for p in _TAKEOVER_PHRASES)
 
 
 # ═══════════════════════════════════════════════════════════════
@@ -55,8 +79,21 @@ def session_health_check_loop():
                 time.sleep(HEALTH_CHECK_INTERVAL)
                 continue
 
+            # Fast-path: a previous bet observed a write-side takeover
+            # (bone.ag Code 5) and flagged session.session_dead. Skip the
+            # read-side probe entirely and go straight to relogin so the
+            # NEXT bet finds a fresh JWT.
+            if session.session_dead:
+                needs_relogin = True
+                relogin_reason = (
+                    f"session_dead flag set ({session.session_dead_reason})"
+                )
+
             with lock:
-                if session.driver is None:
+                if needs_relogin:
+                    # Already decided above — skip the offering probe.
+                    pass
+                elif session.driver is None:
                     needs_relogin = True
                     relogin_reason = "no driver"
                 else:
@@ -74,6 +111,63 @@ def session_health_check_loop():
                             print(f"✅ Health check OK ({duration:.2f}s) - Session alive (Bone)")
                         else:
                             raise RuntimeError("Invalid response format")
+
+                        # Write-gated second probe (Phase 1b). The
+                        # GetSportOffering call above succeeds even when
+                        # bone.ag has kicked our JWT via a takeover, so we
+                        # follow up with a write-side endpoint that does
+                        # surface Code 5. Failures here are advisory: only
+                        # an actual takeover phrase triggers relogin, so a
+                        # wrong URL or transient error won't cause a storm.
+                        if BETTING_PROBE_ENABLED:
+                            try:
+                                _, probe_resp, probe_dur = timed_call_api(
+                                    session.driver, session.current_token,
+                                    BETTING_PROBE_URL, BETTING_PROBE_PAYLOAD,
+                                )
+                                try:
+                                    probe_data = json.loads(probe_resp)
+                                    probe_d = probe_data.get("d", {})
+                                except Exception:
+                                    probe_d = {}
+                                probe_msg = probe_d.get("Message")
+                                probe_code = probe_d.get("Code")
+                                probe_session_expired = probe_d.get("SessionExpired")
+                                if (
+                                    _looks_like_takeover(probe_msg)
+                                    or probe_code == 5
+                                    or probe_session_expired is True
+                                ):
+                                    needs_relogin = True
+                                    relogin_reason = (
+                                        f"write-gated probe takeover: "
+                                        f"Code={probe_code} Msg={str(probe_msg)[:120]}"
+                                    )
+                                    print(
+                                        f"☠️ Write-gated probe detected takeover "
+                                        f"({probe_dur:.2f}s): {relogin_reason}"
+                                    )
+                                else:
+                                    print(
+                                        f"✅ Write-gated probe OK ({probe_dur:.2f}s)"
+                                    )
+                            except RuntimeError as probe_err:
+                                probe_err_s = str(probe_err)
+                                if "AUTH_EXPIRED" in probe_err_s:
+                                    needs_relogin = True
+                                    relogin_reason = (
+                                        f"write-gated probe: {probe_err_s}"
+                                    )
+                                else:
+                                    print(
+                                        f"⚠️ Write-gated probe error "
+                                        f"(ignored): {probe_err_s}"
+                                    )
+                            except Exception as probe_err:
+                                print(
+                                    f"⚠️ Write-gated probe exception "
+                                    f"(ignored): {probe_err}"
+                                )
 
                     except RuntimeError as e:
                         err = str(e)

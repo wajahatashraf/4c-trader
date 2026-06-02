@@ -121,3 +121,26 @@ except Exception:
 HEALTH_CHECK_INTERVAL = 30   # seconds
 RAM_CHECK_INTERVAL = 1200    # 20 minutes
 RAM_CRITICAL = 85            # restart at this %
+
+# ── Write-gated session probe (Phase 1b) ──
+# In addition to the read-side GetSportOffering probe, the health check fires
+# a write-gated call so it can detect bone.ag's "Another user has taken over
+# your session" kicker (Code 5) — which never shows on the read endpoint.
+#
+# Default target: Betting.asmx/GetOpenWagers — returns the account's pending
+# tickets, so it requires the same write-side auth as ProcessTicket. If a
+# different endpoint turns out to be a better fit, override via env or flip
+# BETTING_PROBE_ENABLED off without removing the code path.
+#
+# The probe ONLY triggers relogin when the response parses and matches a
+# takeover phrase. Other failures (HTTP errors, malformed bodies) are logged
+# but ignored so a misconfigured probe URL can never cause a relogin storm.
+BETTING_PROBE_ENABLED = os.environ.get("BETTING_PROBE_ENABLED", "true").lower() not in ("0", "false", "no")
+BETTING_PROBE_URL = os.environ.get(
+    "BETTING_PROBE_URL",
+    "https://bone.ag/sports/Api/Betting.asmx/GetOpenWagers",
+)
+try:
+    BETTING_PROBE_PAYLOAD = json.loads(os.environ.get("BETTING_PROBE_PAYLOAD", "{}"))
+except Exception:
+    BETTING_PROBE_PAYLOAD = {}
