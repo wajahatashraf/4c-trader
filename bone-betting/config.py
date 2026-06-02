@@ -99,7 +99,14 @@ SPORT_CONFIGS = {
     "WTA": {"sportType": "Tennis", "sportSubType": "WTA", "period": 0},
 }
 
-SPORT_ALIASES = {}
+SPORT_ALIASES = {
+    # Series sub-types on bone.ag are currently empty rows — APEX seeds
+    # "NBA-SERIES" / "NHL-SERIES" wagers against per-game offerings. Route
+    # both alias keys to the regular NBA / NHL sub-types so the matcher
+    # finds the GameNum without us having to change anything upstream.
+    "NBA-SERIES": ["NBA"],
+    "NHL-SERIES": ["NHL"],
+}
 
 # Environment overrides for sport configs
 try:
