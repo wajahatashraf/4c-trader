@@ -77,6 +77,12 @@ SPORT_CONFIGS = {
     # Fighting — UFC bouts are moneyline-only (handicap=None). Labels mirror
     # amapola-betting (same DGS GBSWebLibs family as bone.ag).
     "UFC": {"sportType": "Fighting", "sportSubType": "UFC", "period": 0},
+    # Tennis — singles main tour. ATP = men, WTA = women. Spread (games),
+    # Moneyline, Totals (games). Sub-type labels mirror bone.ag's left-nav UI
+    # (TENNIS-ATP / TENNIS-WTA). If sportType="Tennis" turns out wrong, override
+    # via SPORT_CONFIGS_BONE env var on the VM (no rebuild).
+    "ATP": {"sportType": "Tennis", "sportSubType": "ATP", "period": 0},
+    "WTA": {"sportType": "Tennis", "sportSubType": "WTA", "period": 0},
 }
 
 SPORT_ALIASES = {}
