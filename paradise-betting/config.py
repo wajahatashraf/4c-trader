@@ -64,7 +64,16 @@ SPORT_IDS = {
     "WTA": "181",
     "1H-NBA": {"IdSport": 25, "Period": 1},
     "F5-MLB": {"IdSport": 1, "Period": 1},
+    "WORLD-CUP": 232,
 }
+
+# ── Soccer (1X2) ──
+# The seeder sends sport_name "WORLD-CUP" (fourcaster league code) on soccer
+# layoffs, with team home/visitor/draw. IdSport 232 verified against a live
+# schedules capture (sc.l "FIFA - World Cup", 3-way games with a Draw row at
+# ts[2]). Other soccer leagues (e.g. CHAMPIONS-LEAGUE) need their IdSport
+# discovered via /api/debug-schedules and added here or via the SPORT_IDS_PW
+# env override, e.g.: SPORT_IDS_PW='{"CHAMPIONS-LEAGUE": <IdSport>}'.
 
 SPORT_ALIASES = {
     "NBA": ["NBA-PLAYOFFS", "NBAs"],
@@ -74,6 +83,8 @@ SPORT_ALIASES = {
     "NCAAB": ["NCAA", "NCAAA", "NCAAMM", "NCAANIT"],
     "BOXING": ["BOXINGS", "BOXINGFN"],
     "MLB": ["MLBS1","MLBS", "MLBTF", "MLBSLPF", "MLBL", "MLBF"],
+    "WORLD-CUP": ["WORLD-CUP"],
+    "CHAMPIONS-LEAGUE": ["CHAMPIONS-LEAGUE"],
 }
 
 # Environment overrides for sport IDs

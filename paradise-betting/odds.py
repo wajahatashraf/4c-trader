@@ -54,6 +54,9 @@ def normalize_team(team):
         return "visitor"
     if t in ("home", "hom"):
         return "home"
+    # 1X2 soccer moneyline — the draw outcome.
+    if t in ("draw", "d", "x", "tie"):
+        return "draw"
     return t
 
 
@@ -69,13 +72,65 @@ def get_team_names(game):
 #  LINE DATA EXTRACTION
 # ═══════════════════════════════════════════════════════════════
 
+# Names ParadiseWager may use for the 1X2 draw row in the `ts` array.
+_DRAW_NAME_RE = re.compile(r"^\s*(draw|tie|empate|x)\s*$", re.IGNORECASE)
+
+
+def _get_draw_side(game):
+    """
+    Return the `ts` entry holding the 1X2 draw moneyline, or None.
+
+    On 3-way soccer games ParadiseWager carries the draw as a third entry in
+    the `ts` array (named "Draw" in live captures). Prefer an entry whose
+    name looks like a draw label; fall back to ts[2] when exactly one extra
+    entry exists.
+    """
+    ts = game.get("ts", [])
+    if len(ts) < 3:
+        return None
+    for side in ts[2:]:
+        if _DRAW_NAME_RE.match(str(side.get("n", ""))):
+            return side
+    if len(ts) == 3:
+        return ts[2]
+    return None
+
+
+def _moneyline_side(game, team):
+    """
+    Resolve the `ts` entry for a moneyline team: visitor / home / draw.
+
+    US sports list the visitor first (ts[0]=visitor, ts[1]=home). 3-way
+    soccer games are listed HOME-FIRST (international convention — verified
+    against a live World Cup capture where host nations Mexico/USA/Canada all
+    sit at ts[0], matching the line feed's HMoneyline side), so when a draw
+    row is present the index mapping flips: ts[0]=home, ts[1]=visitor.
+    """
+    ts = game.get("ts", [])
+    draw_side = _get_draw_side(game)
+    if team == "draw":
+        return draw_side
+    if draw_side is not None:
+        # 3-way soccer: home-first listing
+        if team == "home":
+            return ts[0] if len(ts) > 0 else None
+        if team == "visitor":
+            return ts[1] if len(ts) > 1 else None
+        return None
+    if team == "visitor":
+        return ts[0] if len(ts) > 0 else None
+    if team == "home":
+        return ts[1] if len(ts) > 1 else None
+    return None
+
+
 def extract_line_data(game, bet_type, team):
     """
     Extract (wager_id, handicap, odds) from a game for given bet_type + team.
     Returns (None, None, None) if not found.
 
     Game structure:
-      ts[0] = visitor, ts[1] = home
+      ts[0] = visitor, ts[1] = home, ts[2] = draw (1X2 soccer only)
       ls.s = spreads, ls.m = moneyline, ls.t = totals
     """
     team = normalize_team(team)
@@ -92,7 +147,11 @@ def extract_line_data(game, bet_type, team):
         return _pick_base_line(spreads)
 
     elif bet_type == "moneyline":
-        side = visitor if team == "visitor" else home
+        side = _moneyline_side(game, team)
+        if side is None:
+            # 2-way game asked for a draw (or unknown team) — fail cleanly so
+            # the match check reports actual_odds=None.
+            return None, None, None
         mls = side.get("ls", {}).get("m", [])
         for m in mls:
             if m.get("b", -1) == 0:
@@ -152,8 +211,8 @@ def get_all_lines(game, bet_type, team):
         side = visitor if team == "visitor" else home
         raw = side.get("ls", {}).get("s", [])
     elif bet_type == "moneyline":
-        side = visitor if team == "visitor" else home
-        raw = side.get("ls", {}).get("m", [])
+        side = _moneyline_side(game, team)
+        raw = side.get("ls", {}).get("m", []) if side is not None else []
     elif bet_type == "total":
         if team in ("over", "visitor"):
             raw = visitor.get("ls", {}).get("t", [])

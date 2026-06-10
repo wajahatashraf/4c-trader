@@ -48,6 +48,15 @@ def api_place_bet():
     bet_to_place = payload.get("bet_to_place", {})
     is_aggregator = payload.get("is_aggregator_bet", False)
 
+    # Normalize 3-way soccer ML payload aliases so the rest of the code only
+    # ever sees bet_type=="moneyline". The seeder may emit "moneyline1x2"
+    # (or "moneyline_3way") to flag the 1X2 market; from the bot's POV it's
+    # the same bet_type just with team="draw" as a third valid value.
+    if isinstance(bet_to_place.get("type"), str):
+        _raw_type = bet_to_place["type"].strip().lower()
+        if _raw_type in ("moneyline1x2", "moneyline_1x2", "moneyline-1x2", "moneyline_3way", "moneyline3way"):
+            bet_to_place["type"] = "moneyline"
+
     report_log.emit(
         "bet_requested",
         req_id=req_id,
@@ -289,6 +298,76 @@ def api_live_games():
                 }
                 for g_id, g in live_games.items()
             ],
+        })
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+
+@app.route("/api/debug-schedules", methods=["GET"])
+def api_debug_schedules():
+    """Probe ParadiseWager's schedules API for an arbitrary IdSport so we can
+    discover soccer sport IDs and inspect the full game structure (e.g. where
+    the 1X2 draw moneyline lives in the `ts` array, and whether `gn` matches
+    the seeder's EventId).
+
+    Examples:
+      /api/debug-schedules?idSport=998
+      /api/debug-schedules?idSport=998&period=0
+    """
+    import json as _json
+
+    from browser import timed_call_api
+    from config import SCHEDULES_URL
+
+    try:
+        id_sport_raw = request.args.get("idSport", "")
+        period = int(request.args.get("period", 0))
+        id_sport = int(id_sport_raw) if id_sport_raw.isdigit() else id_sport_raw
+        if id_sport == "":
+            return jsonify({"error": "idSport query param required"}), 400
+
+        api_payload = [{"IdSport": id_sport, "Period": period}]
+        with session.lock:
+            _, raw, dur = timed_call_api(
+                session.driver, session.current_token, SCHEDULES_URL, api_payload
+            )
+
+        try:
+            parsed = _json.loads(raw)
+        except Exception as parse_err:
+            return jsonify({
+                "idSport": id_sport,
+                "period": period,
+                "duration_s": round(dur, 3),
+                "raw_preview": raw[:2000] if isinstance(raw, str) else str(raw)[:2000],
+                "parse_error": str(parse_err),
+            }), 200
+
+        leagues = []
+        first_game_full = None
+        game_count = 0
+        if isinstance(parsed, list):
+            for sport_block in parsed:
+                sc = sport_block.get("sc", {})
+                leagues.append(sc.get("l", "unknown"))
+                for schedule in sc.get("schl", []):
+                    for game in schedule.get("g", []):
+                        game_count += 1
+                        if first_game_full is None:
+                            first_game_full = game
+
+        return jsonify({
+            "idSport": id_sport,
+            "period": period,
+            "duration_s": round(dur, 3),
+            "leagues": leagues,
+            "game_count": game_count,
+            "first_game_gn": (first_game_full or {}).get("gn"),
+            "first_game_team_count": len((first_game_full or {}).get("ts", [])),
+            "first_game_team_names": [
+                t.get("n", "") for t in (first_game_full or {}).get("ts", [])
+            ],
+            "first_game_full": first_game_full,
         })
     except Exception as e:
         return jsonify({"error": str(e)}), 500
