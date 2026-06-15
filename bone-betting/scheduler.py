@@ -1,6 +1,6 @@
 # scheduler.py
 # ─────────────────────────────────────────────────────────────
-# Daily schedule: start at 09:00 Central, stop at 23:00 Central
+# Daily schedule: start at 09:00 Central, stop at 01:00 Central (next day)
 # Sends Telegram notifications on start and stop.
 # ─────────────────────────────────────────────────────────────
 
@@ -15,7 +15,7 @@ from telegram import send_telegram_message
 CENTRAL = pytz.timezone("America/Chicago")
 
 START_HOUR = 9   # 09:00 Central
-STOP_HOUR  = 23  # 23:00 Central
+STOP_HOUR  = 1   # 01:00 Central next day (active window wraps midnight; 16h total)
 
 _scheduler_thread = None
 _scheduler_running = False
@@ -30,9 +30,16 @@ def _now_central():
 
 
 def _is_active_hours():
-    """Return True if the current Central time is within [START_HOUR, STOP_HOUR)."""
+    """Return True if the current Central time is within [START_HOUR, STOP_HOUR).
+
+    Handles the wrap-past-midnight case (e.g. 09:00–01:00) by treating the
+    window as the union of [START_HOUR, 24) and [0, STOP_HOUR) when
+    STOP_HOUR <= START_HOUR.
+    """
     h = _now_central().hour
-    return START_HOUR <= h < STOP_HOUR
+    if STOP_HOUR > START_HOUR:
+        return START_HOUR <= h < STOP_HOUR
+    return h >= START_HOUR or h < STOP_HOUR
 
 
 def _seconds_until(target_hour):
