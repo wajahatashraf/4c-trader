@@ -25,6 +25,15 @@ from telegram import (
 # ═══════════════════════════════════════════════════════════════
 
 # Bets[].Id = "{gameId}_{betTypeCode}_{base}_{price}"
+#
+# DRAW_PLAY_CODE: the DGS "play" code for the soccer 1x2 draw selection. It
+# extends the legacy moneyline space (4=visitor, 5=home) with 6. NOTE: the DGS
+# compile endpoint accepts any code without erroring, so 6 could not be
+# confirmed via a validate-only probe — confirm with a live /v1/wagers/0/send
+# against a World Cup game before relying on it in PROD. Keep this in sync with
+# the scraper's DRAW_PLAY_CODE (love23-scraper/helper.py).
+DRAW_PLAY_CODE = 6
+
 BET_TYPE_CODES = {
     ("spread", "visitor"):    0,
     ("spread", "home"):       1,
@@ -32,6 +41,7 @@ BET_TYPE_CODES = {
     ("total", "under"):       3,
     ("moneyline", "visitor"): 4,
     ("moneyline", "home"):    5,
+    ("moneyline", "draw"):    DRAW_PLAY_CODE,
 }
 
 
@@ -41,6 +51,8 @@ def get_bet_type_code(bet_type, team):
         if team in ("over", "visitor"):
             return BET_TYPE_CODES.get(("total", "over"), 2)
         return BET_TYPE_CODES.get(("total", "under"), 3)
+    if bet_type == "moneyline" and team == "draw":
+        return BET_TYPE_CODES.get(("moneyline", "draw"), DRAW_PLAY_CODE)
     return BET_TYPE_CODES.get((bet_type, team), 0)
 
 

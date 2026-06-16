@@ -49,6 +49,8 @@ def normalize_team(team):
         return "visitor"
     if t in ("home", "hom"):
         return "home"
+    if t in ("draw", "tie", "x", "drw"):
+        return "draw"
     return t
 
 
@@ -66,10 +68,10 @@ def extract_line_data(game, bet_type, team):
     Extract (rotation, handicap, odds) from a Love23 game.
 
     Fields:
-      rot: visitor rotation (home = rot + 1)
+      rot: visitor rotation (home = rot + 1, draw = rot + 2)
       ap/apm: visitor spread / odds
       hp/hpm: home spread / odds
-      am/hm: visitor/home moneyline
+      am/hm/dm: visitor/home/draw moneyline (soccer 3-way / 1x2)
       ou/om/um: total points / over odds / under odds
 
     Returns (rotation, handicap, odds) or (None, None, None).
@@ -77,6 +79,10 @@ def extract_line_data(game, bet_type, team):
     team = normalize_team(team)
     rot = game.get("rot")
     home_rot = (rot + 1) if rot else None
+    # Draw rotation is informational only — the selection is encoded by the
+    # play code in the bet Id (see bet_placer.get_bet_type_code), not by the
+    # rotation. It must be truthy so the caller's guard passes.
+    draw_rot = (rot + 2) if rot else None
 
     if bet_type == "spread":
         if team == "visitor":
@@ -89,6 +95,8 @@ def extract_line_data(game, bet_type, team):
             return rot, 0, game.get("am")
         elif team == "home":
             return home_rot, 0, game.get("hm")
+        elif team == "draw":
+            return draw_rot, 0, game.get("dm")
 
     elif bet_type == "total":
         total_points = game.get("ou")

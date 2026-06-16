@@ -85,101 +85,18 @@ def start_ram_monitor():
 
 
 # ── HARDCODED LEAGUE MAP ──────────────────────────────────
+# League rules changed: Love23 only bets MLB and soccer (FIFA World Cup).
+# Soccer is a 3-way (1x2) moneyline market handled downstream; the schedule
+# already carries the draw price in `dm` (see helper.build_game_schema).
+# FIFA World Cup league id 1873 verified via /v1/sports/leagues.
 LEAGUE_MAP = {
-    4:    {"name": "NCAABM",                     "row": "BASKETBALL",  "short": "NCAABM",   "idSport": ""},
-    1096: {"name": "NCAABL",                     "row": "BASKETBALL",  "short": "NCAABL",   "idSport": ""},
-    98:   {"name": "NCAABK1H",                   "row": "BASKETBALL",  "short": "NCAABK1H", "idSport": ""},
-    99:   {"name": "NCAABK2H",                   "row": "BASKETBALL",  "short": "NCAABK2H", "idSport": ""},
-    3:    {"name": "NBA",                        "row": "BASKETBALL",  "short": "NBA",      "idSport": ""},
-    94:   {"name": "NBA1H",                      "row": "BASKETBALL",  "short": "NBA1H",    "idSport": ""},
-    95:   {"name": "NBA2H",                      "row": "BASKETBALL",  "short": "NBA2H",    "idSport": ""},
-    1089: {"name": "NBALW",                      "row": "BASKETBALL",  "short": "NBALW",     "idSport": ""},
-    4021: {"name": "NBAPTP",                     "row": "BASKETBALL",  "short": "NBAPTP",   "idSport": ""},
-    4022: {"name": "NBAPTA",                     "row": "BASKETBALL",  "short": "NBAPTA",   "idSport": ""},
-    4023: {"name": "NBAPTR",                     "row": "BASKETBALL",  "short": "NBAPTR",   "idSport": ""},
-    4024: {"name": "NBAPT3",                     "row": "BASKETBALL",  "short": "NBAPT3",   "idSport": ""},
-    4025: {"name": "NBAPRA",                     "row": "BASKETBALL",  "short": "NBAPRA",   "idSport": ""},
-    7:    {"name": "NHL",                        "row": "HOCKEY",      "short": "NHL",      "idSport": ""},
-    5:    {"name": "MLB",                        "row": "BASEBALL",    "short": "MLB",      "idSport": ""},
-    41:   {"name": "MLB1H",                      "row": "BASEBALL",    "short": "MLB1H",    "idSport": ""},
-    47:   {"name": "MLBLW",                      "row": "BASKETBALL",  "short": "MLBLW",    "idSport": ""},
-    2043: {"name": "MMA",                        "row": "MMA",         "short": "MMA",      "idSport": ""},
+    5:    {"name": "MLB",                        "row": "BASEBALL",    "short": "MLB",        "idSport": ""},
+    41:   {"name": "MLB1H",                      "row": "BASEBALL",    "short": "MLB1H",      "idSport": ""},
+    47:   {"name": "MLBLW",                      "row": "BASEBALL",    "short": "MLBLW",      "idSport": ""},
+    1873: {"name": "WORLD CUP",                  "row": "SOCCER",      "short": "WORLD CUP",  "idSport": ""},
 }
 
-# ── TENNIS AUTO-DISCOVERY ────────────────────────────────
-
-# Patterns to match in league descriptions (case-insensitive).
-# Each entry: (substring_to_match, tag_name_for_4casters)
-TENNIS_PATTERNS = [
-    ("ATP SINGLES", "atp_singles"),
-    ("WTA SINGLES", "wta_singles"),
-]
-
-# Daily refresh time: 8:30 AM Central Time
-TENNIS_REFRESH_HOUR = 8
-TENNIS_REFRESH_MINUTE = 30
 CT = ZoneInfo("America/Chicago")
-
-
-def discover_tennis_leagues(api) -> Dict[int, dict]:
-    """
-    Hit /v1/sports/leagues, find all ATP SINGLES and WTA SINGLES leagues,
-    and return them as a league_map fragment: {league_id: {...}}
-    """
-    discovered = {}
-    try:
-        all_leagues = api.leagues()
-        for lg in all_leagues:
-            row = (lg.get("rowDescription") or "").upper()
-            if row != "TENNIS":
-                continue
-
-            desc = (lg.get("leagueDescription") or "").upper().strip()
-            lid = lg.get("idLeague")
-            if not lid:
-                continue
-
-            for pattern, tag in TENNIS_PATTERNS:
-                if pattern in desc:
-                    discovered[lid] = {
-                        "name": tag,
-                        "row": "TENNIS",
-                        "short": tag.upper(),
-                        "idSport": "",
-                    }
-                    print(f"🎾 Discovered: {desc} (ID: {lid}) → {tag}")
-                    break  # Don't double-match
-
-        if not discovered:
-            print("🎾 No ATP/WTA SINGLES leagues found")
-        else:
-            print(f"🎾 Total tennis leagues discovered: {len(discovered)}")
-
-    except Exception as e:
-        print(f"⚠️ Tennis discovery error: {e}")
-
-    return discovered
-
-
-def _should_refresh_tennis(last_refresh_date) -> bool:
-    """
-    Returns True if it's past 8:30 AM CT today and we haven't refreshed today yet.
-    last_refresh_date: a date object of the last refresh day, or None.
-    """
-    now_ct = datetime.now(CT)
-    today = now_ct.date()
-
-    # Already refreshed today
-    if last_refresh_date == today:
-        return False
-
-    # Past the refresh time
-    if now_ct.hour > TENNIS_REFRESH_HOUR or (
-        now_ct.hour == TENNIS_REFRESH_HOUR and now_ct.minute >= TENNIS_REFRESH_MINUTE
-    ):
-        return True
-
-    return False
 
 
 def _is_night_hours() -> bool:
@@ -349,13 +266,8 @@ def main():
     except:
         pass
 
-    # Use hardcoded league map
+    # Use hardcoded league map (MLB + FIFA World Cup soccer only)
     league_map = LEAGUE_MAP.copy()
-
-    # Discover tennis leagues at startup
-    tennis_leagues = discover_tennis_leagues(api)
-    league_map.update(tennis_leagues)
-    tennis_refresh_date = datetime.now(CT).date()  # Mark today as refreshed
 
     print(f"📊 Monitoring {len(league_map)} leagues")
 
@@ -382,19 +294,6 @@ def main():
             if consecutive_errors > 0:
                 print(f"⚠️  Consecutive errors: {consecutive_errors}")
             print(f"{'=' * 60}")
-
-            # ── Daily tennis league refresh (8:30 AM CT) ──
-            if _should_refresh_tennis(tennis_refresh_date):
-                print("🎾 Daily tennis refresh...")
-                # Remove old tennis entries from league_map
-                old_tennis_ids = [lid for lid, info in league_map.items() if info["row"] == "TENNIS"]
-                for lid in old_tennis_ids:
-                    del league_map[lid]
-                # Discover fresh
-                tennis_leagues = discover_tennis_leagues(api)
-                league_map.update(tennis_leagues)
-                tennis_refresh_date = datetime.now(CT).date()
-                print(f"🎾 League map now has {len(league_map)} leagues")
 
             try:
                 # Fetch ALL schedules in batched calls
@@ -450,6 +349,7 @@ def main():
                         "VSpreadLimit", "HSpreadLimit",
                         "VMoneyLineLimit", "HMoneyLineLimit",
                         "VTotalLimit", "HTotalLimit",
+                        "DrawMoneyLimit",
                     ]
                     for mid, schema in current_games.items():
                         if mid not in changed_ids and mid in previous_games:

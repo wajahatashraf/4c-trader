@@ -52,6 +52,10 @@ LEAGUE_CONFIGS = {
     "MLB1H":  "41",
     "MLBLW": "47",
     "MMA":    "2043",
+    # Soccer 3-way (moneyline1x2). The seeder sends sport_name="WORLD-CUP"
+    # (= core-api league code), which must resolve to the Love23 league id so
+    # fetch_live_games scopes the schedule to soccer. Verified id 1873.
+    "WORLD-CUP": "1873",
 }
 
 SPORT_ALIASES = {}

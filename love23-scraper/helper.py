@@ -102,6 +102,7 @@ def build_game_schema(game: dict, sport_name: str, league_name: str = "") -> Opt
             "HMoneyLineLimit": "",
             "VTotalLimit": "",
             "HTotalLimit": "",
+            "DrawMoneyLimit": "",
 
             "_league": league_name,
             "_lt": game.get("lt", ""),
@@ -156,7 +157,15 @@ def process_schedule_response(schedule_data, sport_name: str) -> Dict[str, dict]
 
 # ── BET TYPE CONSTANTS ────────────────────────────────────
 # 0 = VSpread, 1 = HSpread, 2 = Over (VTotal), 3 = Under (HTotal),
-# 4 = VMoneyline, 5 = HMoneyline
+# 4 = VMoneyline, 5 = HMoneyline, 6 = DrawMoney (soccer 3-way / 1x2)
+#
+# DRAW_PLAY_CODE: the DGS wager "play" code for the 1x2 draw selection.
+# Verified that codes 4/5 (away/home ML) work; the draw extends that
+# legacy ML space with 6. NOTE: the DGS compile endpoint accepts any code
+# without erroring, so 6 could not be confirmed via compile — confirm with
+# a live /v1/wagers/0/send before relying on it in PROD. Keep this in sync
+# with the bot's get_bet_type_code (love23-betting/bet_placer.py).
+DRAW_PLAY_CODE = 6
 
 BET_TYPE_TO_LIMIT_FIELD = {
     0: "VSpreadLimit",
@@ -165,6 +174,7 @@ BET_TYPE_TO_LIMIT_FIELD = {
     3: "HTotalLimit",     # Under
     4: "VMoneyLineLimit",
     5: "HMoneyLineLimit",
+    DRAW_PLAY_CODE: "DrawMoneyLimit",  # soccer 1x2 draw
 }
 
 
@@ -190,6 +200,7 @@ def build_compile_bets(raw_games: list) -> list:
             (3, "ou", "um"),     # Under (HTotal)  — base = total, price = under odds
             (4, None, "am"),     # VMoneyline      — base = 0
             (5, None, "hm"),     # HMoneyline      — base = 0
+            (DRAW_PLAY_CODE, None, "dm"),  # DrawMoney (soccer 1x2) — base = 0
         ]
 
         for bet_type, base_field, price_field in bet_defs:
