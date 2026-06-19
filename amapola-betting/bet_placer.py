@@ -9,9 +9,15 @@ import time
 from browser import timed_call_api, refresh_page
 from config import PROCESS_TICKET_URL, ADD_TO_WAGER_URL
 from game_matcher import match_game_with_retry
-from odds import normalize_team, extract_line_data, format_odds, odds_within_tolerance
+from odds import (
+    normalize_team, extract_line_data, format_odds, odds_within_tolerance,
+    extract_max_wager_limit,
+)
 from session import lock, relogin
-from telegram import send_bet_success_notification, send_bet_failure_notification
+from telegram import (
+    send_bet_success_notification, send_bet_failure_notification,
+    send_bet_lower_limit_notification,
+)
 
 
 # ═══════════════════════════════════════════════════════════════
@@ -131,7 +137,8 @@ def _calculate_to_win(risk_amount, american_odds):
 # ═══════════════════════════════════════════════════════════════
 
 def place_bet(game, bet_to_place, attempt=1, max_attempts=3,
-              start_time=None, is_aggregator_bet=False, retries_attempted=None):
+              start_time=None, is_aggregator_bet=False, retries_attempted=None,
+              suppress_notifications=False):
     """
     Place a bet on Amapola via a single ProcessTicket call.
     """
@@ -344,6 +351,20 @@ def place_bet(game, bet_to_place, attempt=1, max_attempts=3,
                              expected_vs_actual, start_time, is_aggregator_bet,
                              response=process_response, retries_attempted=retries_attempted)
 
+            # "Exceeds maximum wager amount … the limit is: <X>" — book is telling us
+            # the cap. Cascade retries at decreasing % of that cap so a smaller bet
+            # still lands. Only triggers when the error contains a parseable limit
+            # value; if the book sends a max-wager error without a number, falls
+            # through to the non-retryable branch below.
+            if "maximum wager amount" in error_msg.lower() or "exceeds your account setting limit" in error_msg.lower():
+                limit_result = _handle_max_wager_limit_retry(
+                    error_msg, game, bet_to_place,
+                    expected_vs_actual, start_time, is_aggregator_bet,
+                    retries_attempted=retries_attempted,
+                )
+                if limit_result is not None:
+                    return limit_result
+
             # Non-retryable errors — fail immediately, no point retrying with same params
             _non_retryable_keywords = [
                 "below minimum wager",
@@ -360,12 +381,20 @@ def place_bet(game, bet_to_place, attempt=1, max_attempts=3,
                              expected_vs_actual, start_time, is_aggregator_bet,
                              response=process_response, retries_attempted=retries_attempted)
 
-            # Transient server errors (e.g. WagerLimitTime TIMEOUT, "refresh and retry") —
-            # just refresh the page to clear dirty wager state, no full relogin needed
+            # Transient/race errors that just need a fresh wGBS + offering re-fetch:
+            # - "WagerLimitTime TIMEOUT" / "couldn't process your request" — server hiccup
+            # - "Please refresh and retry" — explicit hint from the book
+            # - "Line has changed, must re-bet or cancel" — book moved the line between
+            #   AddToWager and ProcessTicket. A page refresh re-fetches the live offering
+            #   and the retry will re-match at the new price (better-for-us prices are
+            #   accepted; risk amount stays fixed at bet_to_place["amount"], only
+            #   to_win is recomputed from the new price; worsened-beyond-tolerance
+            #   prices are rejected by _are_odds_acceptable on the retry).
             _refresh_retryable_keywords = [
                 "wagerlimittime timeout",
                 "please refresh and retry",
                 "couldn't process your request",
+                "line has changed",
             ]
             if attempt < max_attempts and any(kw in error_msg.lower() for kw in _refresh_retryable_keywords):
                 print(f"🔄 ProcessTicket error '{error_msg[:80]}' — refreshing page and retry (attempt {attempt + 1}/{max_attempts})...")
@@ -432,12 +461,13 @@ def place_bet(game, bet_to_place, attempt=1, max_attempts=3,
             "confirm_response": process_response,
         }
         time_taken = time.time() - start_time if start_time else None
-        send_bet_success_notification(
-            game, bet_to_place, compat_save_response,
-            expected_vs_actual if odds_changed else None,
-            time_taken, is_aggregator_bet=is_aggregator_bet,
-            retries_attempted=retries_attempted,
-        )
+        if not suppress_notifications:
+            send_bet_success_notification(
+                game, bet_to_place, compat_save_response,
+                expected_vs_actual if odds_changed else None,
+                time_taken, is_aggregator_bet=is_aggregator_bet,
+                retries_attempted=retries_attempted,
+            )
         return result
 
     except Exception as e:
@@ -538,6 +568,100 @@ def _refresh_page_and_retry(game, bet_to_place, sport_name, attempt, max_attempt
     error_msg = _build_mismatch_error(mismatch)
     return _fail(game, bet_to_place, error_msg,
                  start_time=start_time, is_aggregator_bet=is_aggregator_bet,
+                 retries_attempted=retries_attempted)
+
+
+def _handle_max_wager_limit_retry(error_msg, game, bet_to_place,
+                                  expected_vs_actual, start_time,
+                                  is_aggregator_bet, retries_attempted=None):
+    """Handle betamapola 'Exceeds maximum wager amount' by cascading retries at
+    decreasing percentages of the book's parsed limit.
+
+    Cascade: [100%, 80%, 60%, 40%, 20%] of the parsed cap. Stops on the first
+    success and sends a single 'BET PLACED — REDUCED AMOUNT' notification.
+    If all 5 attempts fail, returns a _fail() result that surfaces to the
+    standard failure-notification path with a summary of what was tried.
+
+    Returns the inner place_bet result on success/fail, or None if the error
+    message didn't contain a parseable limit (caller falls through to
+    non-retryable handling).
+    """
+    max_limit = extract_max_wager_limit(error_msg)
+    if max_limit is None or max_limit <= 0:
+        return None
+
+    original_amount = bet_to_place.get("amount", 0)
+    try:
+        original_amount_f = float(original_amount)
+    except (TypeError, ValueError):
+        original_amount_f = 0.0
+
+    if original_amount_f and max_limit >= original_amount_f:
+        # Book limit is at-or-above what we already tried — retrying at the
+        # same amount would just hit the same error. Bail and let upstream fail.
+        return None
+
+    # Absolute-percentage cascade: each step is 20% less than the parsed cap,
+    # not 20% less than the prior step.
+    pct_steps = [1.0, 0.8, 0.6, 0.4, 0.2]
+    # Sanity floor — don't attempt sub-dollar amounts; the book will reject
+    # them as "below minimum wager" and produce confusing logs.
+    MIN_RETRY_AMOUNT = 1.0
+
+    print(f"💡 Book max-wager cap is ${max_limit:,.2f} (requested ${original_amount_f:,.2f}) "
+          f"— cascading retries at {[int(p*100) for p in pct_steps]}% of cap")
+
+    attempts = []  # [(retry_amount, error_str_or_None), ...] for failure summary
+    for i, pct in enumerate(pct_steps, start=1):
+        retry_amount = round(max_limit * pct, 2)
+        if retry_amount < MIN_RETRY_AMOUNT:
+            print(f"⚠️ Step {i}/{len(pct_steps)} at ${retry_amount:.2f} is below "
+                  f"${MIN_RETRY_AMOUNT:.2f} floor — stopping cascade")
+            break
+
+        print(f"💡 Max-wager cascade {i}/{len(pct_steps)}: trying ${retry_amount:,.2f} "
+              f"({int(pct*100)}% of ${max_limit:,.2f} cap)")
+
+        adjusted = dict(bet_to_place, amount=retry_amount)
+        result = place_bet(game, adjusted, attempt=1, max_attempts=3,
+                           start_time=start_time, is_aggregator_bet=is_aggregator_bet,
+                           retries_attempted=retries_attempted,
+                           suppress_notifications=True)
+
+        if result.get("success"):
+            time_taken = time.time() - start_time if start_time else None
+            send_bet_lower_limit_notification(
+                game, bet_to_place, result.get("save_response", {}),
+                original_amount_f, retry_amount, max_limit,
+                expected_vs_actual=expected_vs_actual,
+                time_taken=time_taken,
+                retries_attempted=retries_attempted,
+            )
+            return result
+
+        retry_error = result.get("error", "") or ""
+        attempts.append((retry_amount, retry_error[:120]))
+
+        # If the inner retry produced a *different* error class (not another
+        # max-wager error), it's pointless to keep reducing — surface it now.
+        re_err_lower = retry_error.lower()
+        if "maximum wager amount" not in re_err_lower \
+                and "exceeds your account setting limit" not in re_err_lower \
+                and "max-wager retry" not in re_err_lower:
+            print(f"❌ Cascade step {i} hit a different error — stopping: {retry_error[:160]}")
+            return _fail(game, bet_to_place,
+                         f"Max-wager retry at ${retry_amount:,.2f} failed with "
+                         f"non-limit error: {retry_error[:160]}",
+                         expected_vs_actual, start_time, is_aggregator_bet,
+                         retries_attempted=retries_attempted)
+
+    # All cascade steps exhausted without success.
+    summary = "; ".join(f"${amt:,.2f}→fail" for amt, _ in attempts) or "no attempts"
+    print(f"❌ Max-wager cascade fully exhausted: {summary}")
+    return _fail(game, bet_to_place,
+                 f"Exceeds max wager (cap ${max_limit:,.2f}) — "
+                 f"all {len(attempts)} reduced amounts failed: {summary}",
+                 expected_vs_actual, start_time, is_aggregator_bet,
                  retries_attempted=retries_attempted)
 
 
