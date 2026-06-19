@@ -51,6 +51,8 @@ def normalize_team(team):
         return "visitor"
     if t in ("home", "hom"):
         return "home"
+    if t in ("draw", "d", "x", "tie"):
+        return "draw"
     return t
 
 
@@ -91,6 +93,11 @@ def extract_line_data(game, bet_type, team):
             return game.get("Team1RotNum"), 0, game.get("MoneyLine1")
         elif team == "home":
             return game.get("Team2RotNum"), 0, game.get("MoneyLine2")
+        elif team == "draw":
+            # 1X2 soccer — draw outcome lives on its own DrawRotNum with
+            # MoneyLineDraw odds. On 2-way games these will be None and the
+            # match check will fail cleanly with actual_odds=None.
+            return game.get("DrawRotNum"), 0, game.get("MoneyLineDraw")
 
     elif bet_type == "total":
         total_points = game.get("TotalPoints")

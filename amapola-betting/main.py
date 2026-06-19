@@ -39,6 +39,16 @@ def api_place_bet():
     if not payload:
         return jsonify({"error": "No payload provided"}), 400
 
+    # Normalize 3-way soccer ML payload aliases so the rest of the code only
+    # ever sees bet_type=="moneyline". The seeder may emit "moneyline1x2"
+    # (or "moneyline_3way") to flag the 1X2 market; from the bot's POV it's
+    # the same bet_type just with team="draw" as a third valid value.
+    bet_to_place = payload.get("bet_to_place", {})
+    if isinstance(bet_to_place.get("type"), str):
+        _raw_type = bet_to_place["type"].strip().lower()
+        if _raw_type in ("moneyline1x2", "moneyline_1x2", "moneyline-1x2", "moneyline_3way", "moneyline3way"):
+            bet_to_place["type"] = "moneyline"
+
     # ── Idempotency check ──
     tx_id = payload.get("tx_id")
     if tx_id is not None and tx_id in session.already_processed_txids:

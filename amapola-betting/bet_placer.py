@@ -62,6 +62,9 @@ def _get_control_code(bet_type, team):
     MoneyLine:
         visitor → "M1"
         home    → "M2"
+        draw    → "M3"   (1X2 soccer — DGS GBSWebLibs convention; assumed
+                          identical on betamapola.com since it shares the
+                          same ASMX stack as bone.ag)
 
     Total (over/under):
         over / visitor → "L1"
@@ -75,6 +78,8 @@ def _get_control_code(bet_type, team):
             return f"{prefix}1"
         elif team == "home":
             return f"{prefix}2"
+        elif team == "draw" and bet_type == "moneyline":
+            return "M3"
 
     elif bet_type == "total":
         if team in ("over", "visitor"):
@@ -93,13 +98,15 @@ def _get_sub_wager_type(bet_type):
 def _get_chosen_team_idx(bet_type, team):
     """
     Map (bet_type, team) → chosenTeamIdx string for AddToWager.
-    visitor/over → "1", home/under → "2"
+    visitor/over → "1", home/under → "2", draw → "3" (1X2 soccer ML).
     """
     team = normalize_team(team)
     if team in ("visitor", "over"):
         return "1"
     if team in ("home", "under"):
         return "2"
+    if team == "draw":
+        return "3"
     return "1"
 
 

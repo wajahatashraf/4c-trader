@@ -46,6 +46,20 @@ SPORT_CONFIGS = {
     "MLB_PROPS": {"sportType": "Baseball", "sportSubType": "Mlb-Player Props"},
     "NHL": {"sportType": "Hockey", "sportSubType": "NHL"},
     "UFC": {"sportType": "Fighting", "sportSubType": "UFC"},
+    # Soccer — World Cup label verified against betamapola GetSportOffering
+    # request: sportType="Soccer", sportSubType="Fifa World Cup". Champions
+    # League / International Friendlies labels are best-guesses copied from
+    # bone.ag (same DGS GBSWebLibs ASMX stack); override via SPORT_CONFIGS_BA
+    # env var if betamapola uses different sub-type strings.
+    "WORLD-CUP": {"sportType": "Soccer", "sportSubType": "Fifa World Cup"},
+    "CHAMPIONS-LEAGUE": {
+        "sportType": "Soccer",
+        "sportSubType": "Concacaf Champions League",
+    },
+    "INTERNATIONAL-FRIENDLIES": {
+        "sportType": "Soccer",
+        "sportSubType": "International Friendlies",
+    },
 }
 
 SPORT_ALIASES = {}
