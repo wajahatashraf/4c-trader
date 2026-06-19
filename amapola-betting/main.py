@@ -6,6 +6,7 @@
 import time
 
 import monitors
+import report_log
 import session
 from bet_placer import place_bet
 from config import HEALTH_CHECK_INTERVAL
@@ -25,40 +26,64 @@ app = Flask(__name__)
 
 @app.route("/api/place-bet-payload", methods=["POST"])
 def api_place_bet():
+    start_time = time.time()
+    req_id = report_log.new_request_id()
+
     # ── Schedule gate ──
     if not _is_active_hours():
         now_str = _now_central().strftime("%H:%M %Z")
+        report_log.emit("bet_missed", req_id=req_id, reason="outside_hours",
+                        elapsed_s=round(time.time() - start_time, 3))
         return jsonify({
             "success": False,
             "message": f"Server is outside active hours ({START_HOUR:02d}:00–{STOP_HOUR:02d}:00 Central). Current time: {now_str}",
         }), 503
 
-    start_time = time.time()
-
     payload = request.json
     if not payload:
         return jsonify({"error": "No payload provided"}), 400
+
+    tx_id = payload.get("tx_id")
+    bet_to_place = payload.get("bet_to_place", {})
+    is_aggregator = payload.get("is_aggregator_bet", False)
 
     # Normalize 3-way soccer ML payload aliases so the rest of the code only
     # ever sees bet_type=="moneyline". The seeder may emit "moneyline1x2"
     # (or "moneyline_3way") to flag the 1X2 market; from the bot's POV it's
     # the same bet_type just with team="draw" as a third valid value.
-    bet_to_place = payload.get("bet_to_place", {})
     if isinstance(bet_to_place.get("type"), str):
         _raw_type = bet_to_place["type"].strip().lower()
         if _raw_type in ("moneyline1x2", "moneyline_1x2", "moneyline-1x2", "moneyline_3way", "moneyline3way"):
             bet_to_place["type"] = "moneyline"
 
+    report_log.emit(
+        "bet_requested",
+        req_id=req_id,
+        tx_id=tx_id,
+        match_id=payload.get("match_id"),
+        rotation=payload.get("rotation"),
+        sport=bet_to_place.get("sport_name"),
+        bet_type=bet_to_place.get("type"),
+        team=bet_to_place.get("team"),
+        amount=bet_to_place.get("amount"),
+        odds=bet_to_place.get("odds") or bet_to_place.get("oddds"),
+        handicap=bet_to_place.get("handicap"),
+        is_aggregator=is_aggregator,
+    )
+
     # ── Idempotency check ──
-    tx_id = payload.get("tx_id")
     if tx_id is not None and tx_id in session.already_processed_txids:
         print(f"⚠️ Duplicate tx_id rejected: {tx_id}")
+        report_log.emit("bet_missed", req_id=req_id, tx_id=tx_id, reason="duplicate_txid",
+                        elapsed_s=round(time.time() - start_time, 3))
         return jsonify({"success": False, "message": f"tx_id {tx_id} already processed"}), 200
 
     # ── Chrome readiness check ──
     if session.driver is None or session.relogin_in_progress:
         session.queue_bet(payload)
         print(f"📥 Chrome not ready — bet queued (tx_id={tx_id})")
+        report_log.emit("bet_missed", req_id=req_id, tx_id=tx_id, reason="queued",
+                        elapsed_s=round(time.time() - start_time, 3))
         return jsonify({
             "success": False,
             "queued": True,
@@ -72,9 +97,8 @@ def api_place_bet():
 
         if not game:
             time_taken = time.time() - start_time
-            return _handle_no_game(payload, mismatch, time_taken, attempts_made)
+            return _handle_no_game(payload, mismatch, time_taken, attempts_made, req_id=req_id)
 
-        is_aggregator = payload.get("is_aggregator_bet", False)
         result = place_bet(game, payload["bet_to_place"], start_time=start_time,
                            is_aggregator_bet=is_aggregator, retries_attempted=attempts_made)
         time_taken = time.time() - start_time
@@ -86,7 +110,6 @@ def api_place_bet():
 
         odds_different = False
         new_odds = None
-        bet_to_place = payload.get("bet_to_place", {})
         expected_odds = bet_to_place.get("odds") or bet_to_place.get("oddds")
         if expected_odds is not None and result.get("success"):
             save_resp = result.get("save_response", {})
@@ -99,6 +122,40 @@ def api_place_bet():
                         odds_different = True
                         new_odds = int(actual_odds)
 
+        matchup = f"{game.get('Team1ID', '')} @ {game.get('Team2ID', '')}".strip(" @")
+        if result.get("success"):
+            report_log.emit(
+                "bet_placed",
+                req_id=req_id,
+                tx_id=tx_id,
+                match_id=game.get("GameNum"),
+                matchup=matchup,
+                bet_type=bet_to_place.get("type"),
+                team=bet_to_place.get("team"),
+                amount=bet_to_place.get("amount"),
+                expected_odds=expected_odds,
+                final_odds=new_odds if odds_different else expected_odds,
+                handicap=bet_to_place.get("handicap"),
+                ticket=result.get("ticket_number"),
+                attempts=result.get("attempts", 1),
+                elapsed_s=round(time_taken, 3),
+            )
+        else:
+            report_log.emit(
+                "bet_missed",
+                req_id=req_id,
+                tx_id=tx_id,
+                match_id=game.get("GameNum"),
+                matchup=matchup,
+                bet_type=bet_to_place.get("type"),
+                team=bet_to_place.get("team"),
+                amount=bet_to_place.get("amount"),
+                expected_odds=expected_odds,
+                reason="place_bet_failed",
+                details=result.get("error", ""),
+                elapsed_s=round(time_taken, 3),
+            )
+
         return jsonify({
             "is_game_matched": True,
             "bet_result": result,
@@ -110,7 +167,7 @@ def api_place_bet():
         session.bet_in_progress = False
 
 
-def _handle_no_game(payload, mismatch, time_taken, retries_attempted=None):
+def _handle_no_game(payload, mismatch, time_taken, retries_attempted=None, req_id=None):
     """Handle the case where no matching game was found after retries."""
     match_id_val = payload.get("match_id")
     bet_to_place_info = payload.get("bet_to_place", {})
@@ -155,6 +212,25 @@ def _handle_no_game(payload, mismatch, time_taken, retries_attempted=None):
                 msg += f"\n🔁 Retried {retries_attempted}x"
             route_notification(msg, amount)
 
+        report_log.emit(
+            "bet_missed",
+            req_id=req_id,
+            tx_id=payload.get("tx_id"),
+            match_id=match_id_val,
+            matchup=matchup,
+            bet_type=bet_to_place_info.get("type"),
+            team=bet_to_place_info.get("team"),
+            amount=amount,
+            reason="odds_mismatch",
+            expected_odds=m.get("expected_odds"),
+            actual_odds=m.get("actual_odds"),
+            expected_handicap=m.get("expected_handicap"),
+            actual_handicap=m.get("actual_handicap"),
+            retries=retries_attempted,
+            is_aggregator=payload.get("is_aggregator_bet", False),
+            elapsed_s=round(time_taken, 3),
+        )
+
         return jsonify({
             "is_game_matched": True,
             "success": False,
@@ -166,6 +242,20 @@ def _handle_no_game(payload, mismatch, time_taken, retries_attempted=None):
         }), 200
     else:
         send_no_game_notification(payload, mismatch, time_taken=time_taken, retries_attempted=retries_attempted)
+        report_log.emit(
+            "bet_missed",
+            req_id=req_id,
+            tx_id=payload.get("tx_id"),
+            match_id=payload.get("match_id"),
+            rotation=payload.get("rotation"),
+            bet_type=bet_to_place_info.get("type"),
+            team=bet_to_place_info.get("team"),
+            amount=bet_to_place_info.get("amount"),
+            reason="no_game",
+            retries=retries_attempted,
+            is_aggregator=payload.get("is_aggregator_bet", False),
+            elapsed_s=round(time_taken, 3),
+        )
         return jsonify({
             "is_game_matched": False,
             "success": False,

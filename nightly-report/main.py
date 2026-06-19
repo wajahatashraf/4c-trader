@@ -2,8 +2,8 @@
 a per-bot Telegram summary listing missed bets and slow bets (>5s).
 
 Designed to run as a Cloud Run job triggered by Cloud Scheduler at ~23:05 CT.
-Scoped to bone + paradise on day one; add a row to ``SERVERS`` to onboard
-additional betting bots.
+Currently scoped to bone + paradise + amapola; add a row to ``SERVERS`` to
+onboard additional betting bots.
 
 The structured events come from ``report_log.py`` inside each betting bot
 (`bet_requested`, `bet_placed`, `bet_missed`, `slow_step`). The marker key
@@ -52,6 +52,15 @@ SERVERS: list[dict[str, str]] = [
         "name": "Paradise",
         "instance_id": "3673994416244675026",
         "chat_id": os.environ.get("PARADISE_CHAT_ID", "-4945911662"),
+    },
+    {
+        "name": "Amapola",
+        "instance_id": "1977002994504248598",
+        # Defaults to the main Amapola Telegram chat (also used for live bet
+        # alerts) per user choice on initial onboarding. Override via
+        # AMAPOLA_CHAT_ID once a dedicated daily-report chat exists, to keep
+        # the report from interleaving with realtime bet pings.
+        "chat_id": os.environ.get("AMAPOLA_CHAT_ID", "-4821594350"),
     },
 ]
 

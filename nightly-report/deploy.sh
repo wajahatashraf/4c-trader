@@ -26,6 +26,7 @@ TIMEZONE="America/Chicago"
 # config.py — no Secret Manager dependency.
 BONE_CHAT_ID="${BONE_CHAT_ID:--4987353242}"
 PARADISE_CHAT_ID="${PARADISE_CHAT_ID:--4945911662}"
+AMAPOLA_CHAT_ID="${AMAPOLA_CHAT_ID:--4821594350}"
 
 setup() {
     echo "==> Enabling APIs"
@@ -73,7 +74,7 @@ deploy() {
         --region="${REGION}" \
         --project="${PROJECT_ID}" \
         --service-account="${SA_EMAIL}" \
-        --set-env-vars="REPORT_PROJECT=${PROJECT_ID},BONE_CHAT_ID=${BONE_CHAT_ID},PARADISE_CHAT_ID=${PARADISE_CHAT_ID}" \
+        --set-env-vars="REPORT_PROJECT=${PROJECT_ID},BONE_CHAT_ID=${BONE_CHAT_ID},PARADISE_CHAT_ID=${PARADISE_CHAT_ID},AMAPOLA_CHAT_ID=${AMAPOLA_CHAT_ID}" \
         --max-retries=1 \
         --task-timeout=10m \
         --memory=512Mi
