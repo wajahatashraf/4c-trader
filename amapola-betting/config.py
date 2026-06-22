@@ -41,7 +41,13 @@ PROCESS_TICKET_URL = "https://betamapola.com/sports/Api/Betting.asmx/ProcessTick
 # ── Sport configs for Amapola GetSportOffering API ──
 SPORT_CONFIGS = {
     "NBA": {"sportType": "Basketball", "sportSubType": "NBA"},
+    "WNBA": {"sportType": "Basketball", "sportSubType": "WNBA"},
     "NCAAB": {"sportType": "Basketball", "sportSubType": "College Basketball"},
+    # MLB / WNBA full-game sub-types verified against bone.ag GetSportOffering
+    # (same DGS GBSWebLibs stack), live 2026-05-30. Full game only (period 0) —
+    # F5-MLB is NOT added: it shares sportType/sportSubType with MLB but lives on
+    # PeriodNumber=1, and this bot has no period filtering (hardcodes period 0).
+    "MLB": {"sportType": "Baseball", "sportSubType": "MLB"},
     "NBA_PROPS": {"sportType": "Basketball", "sportSubType": "Nba-Player Props"},
     "MLB_PROPS": {"sportType": "Baseball", "sportSubType": "Mlb-Player Props"},
     "NHL": {"sportType": "Hockey", "sportSubType": "NHL"},
