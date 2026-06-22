@@ -14,8 +14,14 @@ from telegram import send_telegram_message
 
 CENTRAL = pytz.timezone("America/Chicago")
 
-START_HOUR = 9   # 09:00 Central
-STOP_HOUR  = 23  # 23:00 Central
+# When ALWAYS_ON is True the server runs 24/7: the daily start/stop window is
+# ignored, _is_active_hours() always returns True (so main.py never 503s), and
+# the scheduler starts the driver once on boot and never tears it down.
+# Set to False to restore the START_HOUR..STOP_HOUR daily window below.
+ALWAYS_ON = True
+
+START_HOUR = 9   # 09:00 Central (only used when ALWAYS_ON is False)
+STOP_HOUR  = 23  # 23:00 Central (only used when ALWAYS_ON is False)
 
 _scheduler_thread = None
 _scheduler_running = False
@@ -30,7 +36,12 @@ def _now_central():
 
 
 def _is_active_hours():
-    """Return True if the current Central time is within [START_HOUR, STOP_HOUR)."""
+    """Return True if the current Central time is within [START_HOUR, STOP_HOUR).
+
+    When ALWAYS_ON is set the server runs 24/7, so this always returns True.
+    """
+    if ALWAYS_ON:
+        return True
     h = _now_central().hour
     return START_HOUR <= h < STOP_HOUR
 
@@ -106,6 +117,17 @@ def _do_stop():
 
 def _scheduler_loop():
     global _scheduler_running
+
+    if ALWAYS_ON:
+        # 24/7 mode: start the driver once and keep it up. The health-check and
+        # RAM monitors started by _do_start() keep the session alive / restart
+        # Chrome as needed, so we never call _do_stop().
+        print("📅 Scheduler started — ALWAYS ON (24/7, no daily stop window).")
+        _do_start()
+        while _scheduler_running:
+            _interruptible_sleep(3600)
+        print("📅 Scheduler loop exited.")
+        return
 
     print(f"📅 Scheduler started — active hours: {START_HOUR:02d}:00–{STOP_HOUR:02d}:00 Central")
 
