@@ -280,14 +280,15 @@ def api_live_games():
             "count": len(live_games),
             "games": [
                 {
-                    "GameNum": g_id,
+                    "GameNum": g.get("GameNum"),
+                    "PeriodNumber": g.get("PeriodNumber"),
                     "Team1ID": g.get("Team1ID", ""),
                     "Team2ID": g.get("Team2ID", ""),
                     "SportSubType": g.get("SportSubType", ""),
                     "TotalPoints": g.get("TotalPoints"),
                     "Comments": g.get("Comments", ""),
                 }
-                for g_id, g in live_games.items()
+                for g in live_games
             ],
         })
     except Exception as e:

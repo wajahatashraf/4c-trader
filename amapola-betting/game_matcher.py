@@ -17,23 +17,23 @@ from session import lock, create_new_driver, relogin
 # ═══════════════════════════════════════════════════════════════
 
 def parse_offering_response(resp_text):
-    """Parse GetSportOffering response → {GameNum: game_object}."""
-    live_games = {}
+    """Parse GetSportOffering response → list of GameLine dicts.
+
+    Amapola (DGS GBSWebLibs stack) returns a row per (GameNum, PeriodNumber) —
+    full game (period=0) and F5/1H (period=1) share the same GameNum, so a
+    GameNum-keyed dict silently drops the period-1 row. We keep the raw list and
+    let the matchers filter on period.
+    """
     data = json.loads(resp_text)
-    d = data.get("d", {})
-    game_lines = d.get("Data", {}).get("GameLines", [])
+    d = data.get("d", {}) or {}
+    game_lines = d.get("Data", {}).get("GameLines", []) or []
 
     if not game_lines:
         print("   ⚠️ No GameLines found in response")
-        return live_games
+        return []
 
-    for game in game_lines:
-        game_num = game.get("GameNum")
-        if game_num is not None:
-            live_games[game_num] = game
-
-    print(f"   📋 GameLines extracted: {len(live_games)}")
-    return live_games
+    print(f"   📋 GameLines extracted: {len(game_lines)}")
+    return list(game_lines)
 
 
 # ═══════════════════════════════════════════════════════════════
@@ -41,14 +41,18 @@ def parse_offering_response(resp_text):
 # ═══════════════════════════════════════════════════════════════
 
 def fetch_live_games(sport=None):
-    """Fetch fresh game data from Amapola → {GameNum: game_data}."""
+    """Fetch fresh game data from Amapola → list[game_data].
+
+    The list intentionally preserves period dupes (full + F5/1H of the
+    same parent game).
+    """
     import session
 
     with lock:
         if session.driver is None:
             create_new_driver()
 
-        live_games = {}
+        live_games = []
 
         if sport and sport in SPORT_ALIASES:
             alias_sports = SPORT_ALIASES[sport]
@@ -59,7 +63,17 @@ def fetch_live_games(sport=None):
         else:
             configs_to_fetch = SPORT_CONFIGS
 
+        # F5-MLB / 1H-NBA / etc point at the parent sub-type (MLB / NBA), so
+        # multiple league entries can resolve to the same offering call. De-dupe
+        # on (sportType, sportSubType) so we don't hit the API twice.
+        seen = set()
+
         for sport_name, config in configs_to_fetch.items():
+            key = (config["sportType"], config["sportSubType"])
+            if key in seen:
+                continue
+            seen.add(key)
+
             payload = {
                 "sportType": config["sportType"],
                 "sportSubType": config["sportSubType"],
@@ -80,7 +94,7 @@ def fetch_live_games(sport=None):
                 print(f"   Raw response length: {len(resp)} chars, first 200: {resp[:200]}")
 
                 games = parse_offering_response(resp)
-                live_games.update(games)
+                live_games.extend(games)
                 print(f"   → {len(games)} games found for {sport_name}")
 
             except RuntimeError as e:
@@ -101,20 +115,84 @@ def fetch_live_games(sport=None):
 #  MATCH SINGLE GAME
 # ═══════════════════════════════════════════════════════════════
 
+def _coerce_int(v):
+    if v is None:
+        return None
+    try:
+        return int(v)
+    except (TypeError, ValueError):
+        return None
+
+
+def _filter_by_period(games, period):
+    """Keep rows whose PeriodNumber matches `period`. If `period` is None,
+    keep all rows (caller didn't request a specific period)."""
+    if period is None:
+        return games
+    return [g for g in games if g.get("PeriodNumber") == period]
+
+
+def find_game_by_match_id(match_id, period, live_games):
+    """Find by Amapola GameNum, optionally filtering on PeriodNumber."""
+    if match_id is None:
+        return None
+    target = _coerce_int(match_id)
+    if target is None:
+        return None
+    candidates = [g for g in live_games if _coerce_int(g.get("GameNum")) == target]
+    candidates = _filter_by_period(candidates, period)
+    return candidates[0] if candidates else None
+
+
+def _resolve_period(payload):
+    """Pick the Amapola PeriodNumber to match against.
+
+    Priority:
+      1. payload.period (if the seeder ever sends it explicitly)
+      2. SPORT_CONFIGS[sport_name].period (mapped from league code, e.g. F5-MLB=1)
+      3. 0  (full game default)
+    """
+    p = payload.get("period")
+    if p is not None:
+        try:
+            return int(p)
+        except (TypeError, ValueError):
+            pass
+    sport_name = payload.get("bet_to_place", {}).get("sport_name")
+    if sport_name:
+        cfg = SPORT_CONFIGS.get(sport_name.upper())
+        if cfg and "period" in cfg:
+            return cfg["period"]
+    return 0
+
+
 def match_game(payload, live_games):
     """Match payload to a live game. Returns (game, None) or (None, mismatches)."""
     print("🔎 Matching payload (AM):", json.dumps(payload)[:200])
 
     match_id = payload.get("match_id")
+    period = _resolve_period(payload)
     bet_to_place = payload.get("bet_to_place", {})
     is_aggregator_bet = payload.get("is_aggregator_bet", False)
 
-    game = live_games.get(match_id)
-    if not game:
-        print(f"❌ No game found with match_id (GameNum): {match_id}")
-        print(f"   Available GameNums: {list(live_games.keys())[:10]}...")
-        return None, [{"error": f"match_id {match_id} not found in live data", "match_id": match_id}]
+    game = find_game_by_match_id(match_id, period, live_games)
+    if game:
+        print(f"   ↪ Matched Amapola GameNum {match_id} (period={period})")
 
+    if not game:
+        print(f"❌ No game found with match_id (GameNum): {match_id} period={period}")
+        sample = [
+            {"GameNum": g.get("GameNum"), "PeriodNumber": g.get("PeriodNumber")}
+            for g in live_games[:10]
+        ]
+        print(f"   Available rows (first 10): {sample}")
+        return None, [{
+            "error": f"match_id {match_id} period={period} not found in live data",
+            "match_id": match_id,
+            "period": period,
+        }]
+
+    matched_game_num = game.get("GameNum")
     team1_name, team2_name = get_team_names(game)
     bet_type = bet_to_place.get("type")
     team = normalize_team(bet_to_place.get("team"))
@@ -143,7 +221,7 @@ def match_game(payload, live_games):
         if not is_aggregator_bet:
             odds_better = int(actual_odds) >= int(expected_odds)
 
-    print(f"\n🎲 GameNum: {match_id}")
+    print(f"\n🎲 GameNum: {matched_game_num} (period={game.get('PeriodNumber')})")
     print(f"Team1: {team1_name}")
     print(f"Team2: {team2_name}")
     print(f"Bet Type: {bet_type} | Team: {team} (normalized) | Aggregator: {is_aggregator_bet}")
@@ -160,7 +238,7 @@ def match_game(payload, live_games):
         return game, None
 
     mismatches = [{
-        "match_id": match_id,
+        "match_id": matched_game_num,
         "teams": [team1_name, team2_name],
         "expected_odds": expected_odds,
         "actual_odds": actual_odds,
@@ -201,8 +279,10 @@ def match_game_with_retry(payload, max_retries=3):
 
             last_mismatch = mismatches
             match_id = payload.get("match_id")
-            if match_id in live_games:
-                last_game = live_games[match_id]
+            period = _resolve_period(payload)
+            looked_up = find_game_by_match_id(match_id, period, live_games)
+            if looked_up is not None:
+                last_game = looked_up
 
             if mismatches and any("not found" in str(m.get("error", "")).lower() for m in mismatches):
                 print("❌ Game doesn't exist - returning immediately (no retries)")

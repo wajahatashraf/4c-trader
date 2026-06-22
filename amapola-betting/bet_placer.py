@@ -192,6 +192,10 @@ def place_bet(game, bet_to_place, attempt=1, max_attempts=3,
     # ── Build ControlCode ──
     control_code = _get_control_code(bet_type, team)
     game_number = game.get("GameNum")
+    # Forward the matched PeriodNumber so F5-MLB / 1H wagers land on the
+    # partial-game row. game_matcher already filtered candidates on period, so
+    # game["PeriodNumber"] is the period we want (full game = 0).
+    period_number = int(game.get("PeriodNumber") or 0)
 
     if not control_code:
         return _fail(game, bet_to_place, f"Cannot map ControlCode for {bet_type}/{team}",
@@ -220,7 +224,7 @@ def place_bet(game, bet_to_place, attempt=1, max_attempts=3,
     add_to_wager_payload = {
         "subWagerType": sub_wager_type,
         "gameNumber": game_number,
-        "periodNumber": 0,
+        "periodNumber": period_number,
         "chosenTeamIdx": chosen_team_idx,
         "riskAmt": 0,
         "toWinAmt": 0,
@@ -287,7 +291,7 @@ def place_bet(game, bet_to_place, attempt=1, max_attempts=3,
             "FinalLine": final_line,
             "FinalPrice": final_price,
             "GameNum": game_number,
-            "PeriodNumber": 0,
+            "PeriodNumber": period_number,
             "PlayCount": 0,
             "RifTicketNumber": 0,
             "RifWagerNumber": 0,
