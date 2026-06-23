@@ -10,7 +10,8 @@ from datetime import datetime
 
 import pytz
 
-from browser import create_driver
+from browser import create_driver, extract_jwt_from_network_logs
+from config import LOGIN_URL, USERNAME, PASSWORD
 from telegram import send_telegram_message
 
 _CENTRAL = pytz.timezone("America/Chicago")
@@ -28,6 +29,15 @@ relogin_lock = threading.Lock()
 relogin_in_progress = False
 bet_in_progress = False
 already_processed_txids = []
+
+# Set to True by any caller that observes a write-side auth failure that the
+# read-side GetSportOffering probe can't detect (e.g. betamapola returning a
+# takeover / SessionExpired on a write endpoint). The background health check
+# (monitors.session_health_check_loop) consults this flag to force an immediate
+# relogin. Reset to False in _safe_relogin's finally. Inert until the monitors
+# takeover probe (Phase 1b) is ported.
+session_dead = False
+session_dead_reason = ""
 
 # ── Pending bet queue (used when Chrome is down) ──
 pending_bets = []
@@ -97,6 +107,94 @@ def _drain_pending_bets():
             print(f"❌ Queued bet tx_id={tx_id} failed: {e}")
 
 
+def _driver_is_alive(d) -> bool:
+    """Cheap liveness check that doesn't require a network roundtrip."""
+    if d is None:
+        return False
+    try:
+        sid = getattr(d, "session_id", None)
+        if not sid:
+            return False
+        _ = d.current_url
+        return True
+    except Exception:
+        return False
+
+
+def soft_relogin():
+    """Re-login WITHOUT spawning a new Chrome process.
+
+    Cost: ~2-3s (page nav + form fill + JWT extract), vs. ~10s for a full
+    create_new_driver() (which adds Chrome quit + zombie pkill + Chrome respawn
+    + initial nav). Used by _safe_relogin as the happy-path recovery; the full
+    path stays as a fallback when the driver is dead or the login form isn't
+    reachable.
+
+    Mirrors create_driver()'s betamapola login (form ids: account / password /
+    LogInAccount) but reuses the live Chrome. Returns the new token on success;
+    raises RuntimeError on failure so the caller can fall back to full.
+    """
+    global driver, current_token
+
+    from selenium.webdriver.common.by import By
+    from selenium.webdriver.support import expected_conditions as EC
+    from selenium.webdriver.support.ui import WebDriverWait
+
+    t0 = time.time()
+    if not _driver_is_alive(driver):
+        raise RuntimeError("soft_relogin: driver not alive — needs full restart")
+
+    print("🪶 Soft relogin: navigating existing driver to LOGIN_URL...")
+    try:
+        # Drain stale performance logs so extract_jwt sees only the fresh login.
+        try:
+            driver.get_log("performance")
+        except Exception:
+            pass
+
+        driver.get(LOGIN_URL)
+        time.sleep(0.5)
+
+        wait = WebDriverWait(driver, 20)
+        username_input = wait.until(
+            EC.visibility_of_element_located((By.ID, "account"))
+        )
+        username_input.clear()
+        username_input.send_keys(USERNAME)
+
+        password_input = driver.find_element(By.ID, "password")
+        password_input.clear()
+        password_input.send_keys(PASSWORD)
+
+        submit_btn = driver.find_element(By.ID, "LogInAccount")
+        driver.execute_script("arguments[0].click();", submit_btn)
+        time.sleep(1.5)
+
+        token = extract_jwt_from_network_logs(driver)
+        if not token:
+            raise RuntimeError("soft_relogin: JWT not found in performance logs after re-submit")
+
+        current_token = token
+        dur = time.time() - t0
+        print(f"✅ Soft relogin succeeded in {dur:.2f}s — token refreshed: {token[:30]}...")
+
+        try:
+            now_str = datetime.now(_CENTRAL).strftime("%Y-%m-%d %H:%M %Z")
+            send_telegram_message(
+                f"✅ <b>Re-Login (soft)</b> <b>(Amapola)</b>\n"
+                f"🕐 Time: {now_str}\n"
+                f"⚡ Recovery: {dur:.2f}s (reused Chrome)"
+            )
+        except Exception as e:
+            print(f"⚠️ Soft re-login Telegram notification failed: {e}")
+
+        return token
+
+    except Exception as e:
+        dur = time.time() - t0
+        raise RuntimeError(f"soft_relogin failed after {dur:.2f}s: {e}")
+
+
 def create_new_driver():
     """Quit old driver, kill zombies, create fresh driver + token."""
     global driver, current_token, wgbs_value
@@ -133,18 +231,55 @@ def create_new_driver():
         threading.Thread(target=_drain_pending_bets, daemon=True).start()
 
 
+# Track consecutive soft_relogin failures so we stop trying the fast path once
+# it's clearly broken (e.g. login form changed, JWT extract failing for a
+# non-transient reason). Reset whenever soft_relogin succeeds.
+_soft_relogin_consecutive_failures = 0
+_SOFT_RELOGIN_FAILURE_THRESHOLD = 2
+
+
 def _safe_relogin(dead_driver=None):
-    """Thread-safe relogin — skips if another thread already refreshed."""
-    global relogin_in_progress
+    """Thread-safe relogin — tries the cheap soft path first, falls back to a
+    full create_new_driver if soft fails (or has failed twice in a row).
+
+    Skips entirely if another thread already refreshed the driver.
+    """
+    global relogin_in_progress, session_dead, session_dead_reason
+    global _soft_relogin_consecutive_failures
     with relogin_lock:
         if dead_driver is not None and driver is not dead_driver:
             print("⏭️ Relogin skipped — another thread already refreshed")
             return
         relogin_in_progress = True
         try:
-            create_new_driver()
+            tried_soft = False
+            soft_ok = False
+            if (
+                _driver_is_alive(driver)
+                and _soft_relogin_consecutive_failures < _SOFT_RELOGIN_FAILURE_THRESHOLD
+            ):
+                tried_soft = True
+                try:
+                    soft_relogin()
+                    _soft_relogin_consecutive_failures = 0
+                    soft_ok = True
+                except Exception as soft_err:
+                    _soft_relogin_consecutive_failures += 1
+                    print(
+                        f"⚠️ Soft relogin failed "
+                        f"({_soft_relogin_consecutive_failures}/"
+                        f"{_SOFT_RELOGIN_FAILURE_THRESHOLD}): {soft_err}"
+                    )
+
+            if not soft_ok:
+                if tried_soft:
+                    print("⏬ Falling back to full create_new_driver()")
+                create_new_driver()
+                _soft_relogin_consecutive_failures = 0
         finally:
             relogin_in_progress = False
+            session_dead = False
+            session_dead_reason = ""
 
 
 def relogin():
