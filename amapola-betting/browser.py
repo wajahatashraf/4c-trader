@@ -452,22 +452,52 @@ def refresh_page(driver):
 
     If a POST resubmission alert appears ("Do you want to continue?"),
     it is automatically accepted.
+
+    Instead of blind sleeps, this polls for the SPA to finish reloading
+    (document.readyState + Angular injector available), which typically
+    resolves in ~0.2–0.4s versus the previous fixed ~2s.
     """
+    from selenium.common.exceptions import UnexpectedAlertPresentException
+    from selenium.webdriver.common.alert import Alert
+
+    def _accept_any_alert():
+        # Auto-accept the POST resubmission dialog if present (non-blocking).
+        try:
+            alert = Alert(driver)
+            txt = alert.text
+            print(f"⚠️ Alert detected: '{txt[:80]}' — accepting")
+            alert.accept()
+            return True
+        except Exception:
+            return False
+
     try:
         print("🔄 Refreshing page (F5)...")
         driver.refresh()
-        time.sleep(1)
+        _accept_any_alert()
 
-        # Auto-accept the POST resubmission dialog if it appears
-        try:
-            from selenium.webdriver.common.alert import Alert
-            alert = Alert(driver)
-            print(f"⚠️ Alert detected: '{alert.text[:80]}' — accepting")
-            alert.accept()
-            time.sleep(1)
-        except Exception:
-            # No alert — normal refresh, carry on
-            pass
+        # Poll for SPA readiness rather than sleeping a fixed interval.
+        deadline = time.time() + 5
+        ready = False
+        while time.time() < deadline:
+            try:
+                rs = driver.execute_script("return document.readyState")
+                ng = driver.execute_script(
+                    "try { return !!(window.angular && "
+                    "angular.element(document.body).injector()); } catch(e){ return false; }"
+                )
+                if rs == "complete" and ng:
+                    ready = True
+                    break
+            except UnexpectedAlertPresentException:
+                _accept_any_alert()
+            except Exception:
+                pass
+            time.sleep(0.1)
+
+        if not ready:
+            # Readiness never confirmed — short fixed settle as a safety net.
+            time.sleep(0.5)
 
         print("✅ Page refreshed — wager session cleared")
         return True

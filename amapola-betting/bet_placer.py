@@ -407,11 +407,18 @@ def place_bet(game, bet_to_place, attempt=1, max_attempts=3,
                 "line has changed",
             ]
             if attempt < max_attempts and any(kw in error_msg.lower() for kw in _refresh_retryable_keywords):
-                print(f"🔄 ProcessTicket error '{error_msg[:80]}' — refreshing page and retry (attempt {attempt + 1}/{max_attempts})...")
-                time.sleep(1)
+                # A "line has changed" error means the book moved the price, so we
+                # MUST re-fetch the offering and re-validate odds before retrying.
+                # Timeout-class hiccups ("WagerLimitTime TIMEOUT", "couldn't process
+                # your request", "please refresh and retry") do NOT move the line —
+                # the odds we already validated are still good, so reuse the matched
+                # game and skip the ~1s offering re-fetch.
+                line_changed = "line has changed" in error_msg.lower()
+                print(f"🔄 ProcessTicket error '{error_msg[:80]}' — refreshing page and retry "
+                      f"(attempt {attempt + 1}/{max_attempts}, refetch={line_changed})...")
                 return _refresh_page_and_retry(game, bet_to_place, sport_name, attempt, max_attempts,
                                                start_time, is_aggregator_bet, retries_attempted=retries_attempted,
-                                               trigger=f"ProcessTicket: {error_msg}")
+                                               trigger=f"ProcessTicket: {error_msg}", refetch=line_changed)
 
             # Any other unknown error — relogin and retry as last resort
             if attempt < max_attempts:
@@ -562,8 +569,14 @@ def _build_mismatch_error(mismatch):
 
 def _refresh_page_and_retry(game, bet_to_place, sport_name, attempt, max_attempts,
                             start_time, is_aggregator_bet, retries_attempted=None,
-                            trigger=""):
-    """Refresh the page (clean GET) to clear dirty wager state, then retry the full flow."""
+                            trigger="", refetch=True):
+    """Refresh the page to clear dirty wager state, then retry the flow.
+
+    When ``refetch`` is False (timeout-class hiccup), the already-matched ``game``
+    is reused as-is — the line didn't move, so re-downloading and re-matching the
+    full offering would just add latency. When True (e.g. "line has changed"), the
+    offering is re-fetched and re-validated before retrying.
+    """
     import session
 
     print(f"🔄 Page refresh and retry (attempt {attempt + 1}/{max_attempts})")
@@ -577,6 +590,12 @@ def _refresh_page_and_retry(game, bet_to_place, sport_name, attempt, max_attempt
             print("⚠️ No driver for page refresh — falling back to relogin")
             return _relogin_and_retry(game, bet_to_place, sport_name, attempt, max_attempts,
                                       start_time, is_aggregator_bet, retries_attempted=retries_attempted)
+
+    if not refetch:
+        # Server hiccup, not a line move — odds already validated are still valid.
+        print("⚡ Reusing already-matched game (skipping offering re-fetch)")
+        return place_bet(game, bet_to_place, attempt + 1, max_attempts,
+                         start_time, is_aggregator_bet, retries_attempted=retries_attempted)
 
     refreshed, mismatch = _refresh_and_match(game, bet_to_place, is_aggregator_bet)
     if refreshed:
