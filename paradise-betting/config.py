@@ -60,8 +60,12 @@ SPORT_IDS = {
     "MLBSLPF": 8,
     "MLBL": 15,
     "MLBF": [12, 11],
-    "ATP": "178",
-    "WTA": "181",
+    # DGS rotates tennis between two sub-type boards: "A16" (Men=177, Women=179)
+    # and "B16" (Men=178, Women=181). Only one carries the live games at a time,
+    # so fetch BOTH rotations and merge — otherwise every tennis bet fails with
+    # NO MATCH FOUND whenever DGS flips boards.
+    "ATP": [177, 178],
+    "WTA": [179, 181],
     "1H-NBA": {"IdSport": 25, "Period": 1},
     "F5-MLB": {"IdSport": 1, "Period": 1},
     "WORLD-CUP": 232,
