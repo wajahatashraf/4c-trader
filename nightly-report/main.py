@@ -62,6 +62,14 @@ SERVERS: list[dict[str, str]] = [
         # the report from interleaving with realtime bet pings.
         "chat_id": os.environ.get("AMAPOLA_CHAT_ID", "-4821594350"),
     },
+    {
+        "name": "Love23",
+        "instance_id": "257037784102301133",
+        # Defaults to the main Love23 Telegram chat (also used for live bet
+        # alerts), mirroring the Amapola onboarding. Override via LOVE23_CHAT_ID
+        # once a dedicated daily-report chat exists.
+        "chat_id": os.environ.get("LOVE23_CHAT_ID", "-4648079496"),
+    },
 ]
 
 

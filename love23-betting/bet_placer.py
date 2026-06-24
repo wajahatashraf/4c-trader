@@ -7,6 +7,7 @@
 import json
 import time
 
+import report_log
 from game_matcher import fetch_live_games, wager_post
 from odds import normalize_team, extract_line_data, format_odds, odds_within_tolerance, get_team_names, extract_max_wager
 from session import lock, relogin
@@ -200,7 +201,8 @@ def place_bet(game, bet_to_place, attempt=1, max_attempts=3,
         print(f"❌ Compile API failed: {err}")
         if attempt < max_attempts:
             return _relogin_and_retry(game, bet_to_place, sport_name, attempt, max_attempts,
-                                      start_time, is_aggregator_bet, retries_attempted=retries_attempted)
+                                      start_time, is_aggregator_bet, retries_attempted=retries_attempted,
+                                      trigger=f"Compile API: {err}")
         return _fail(game, bet_to_place, f"Compile error: {err}",
                      expected_vs_actual, start_time, is_aggregator_bet,
                      retries_attempted=retries_attempted)
@@ -284,6 +286,10 @@ def place_bet(game, bet_to_place, attempt=1, max_attempts=3,
             if _is_line_changed_error(send_error) and attempt < max_attempts and not is_aggregator_bet:
                 print(f"⚠️ Line changed on send (attempt {attempt}/{max_attempts}): {send_error}")
                 print(f"   → Refetching game and re-checking tolerance vs expected {format_odds(expected_odds)}")
+                report_log.emit("slow_step", kind="page_refresh",
+                                trigger=f"Send: {send_error}",
+                                attempt=attempt, max_attempts=max_attempts,
+                                elapsed_so_far_s=round(time.time() - start_time, 3) if start_time else None)
                 time.sleep(0.4)
                 refreshed = _refresh_game(game, sport_name)
                 if refreshed:
@@ -363,7 +369,8 @@ def place_bet(game, bet_to_place, attempt=1, max_attempts=3,
         print(f"❌ Exception placing bet: {e}")
         if attempt < max_attempts:
             return _relogin_and_retry(game, bet_to_place, sport_name, attempt, max_attempts,
-                                      start_time, is_aggregator_bet, retries_attempted=retries_attempted)
+                                      start_time, is_aggregator_bet, retries_attempted=retries_attempted,
+                                      trigger=f"Exception placing bet: {e}")
         return _fail(game, bet_to_place, str(e), expected_vs_actual, start_time, is_aggregator_bet,
                      retries_attempted=retries_attempted)
 
@@ -425,8 +432,12 @@ def _refresh_game(game, sport_name):
 
 
 def _relogin_and_retry(game, bet_to_place, sport_name, attempt, max_attempts,
-                       start_time, is_aggregator_bet, retries_attempted=None):
+                       start_time, is_aggregator_bet, retries_attempted=None,
+                       trigger=""):
     print(f"🔄 Relogin and retry (attempt {attempt + 1}/{max_attempts})")
+    report_log.emit("slow_step", kind="relogin", trigger=trigger,
+                    attempt=attempt, max_attempts=max_attempts,
+                    elapsed_so_far_s=round(time.time() - start_time, 3) if start_time else None)
     relogin()
     time.sleep(1.5)
     refreshed = _refresh_game(game, sport_name)
@@ -474,6 +485,10 @@ def _handle_max_wager_retry(game, bet_to_place, max_wager, send_path,
     """
     original_amount = bet_to_place.get("amount", 0)
     print(f"⚠️ Max wager limit hit: ${original_amount} > ${max_wager}. Retrying with ${max_wager}...")
+    report_log.emit("slow_step", kind="max_wager_limit_retry",
+                    trigger=f"Max wager limit: ${max_wager}", requested=original_amount,
+                    limit=max_wager,
+                    elapsed_so_far_s=round(time.time() - start_time, 3) if start_time else None)
 
     retry_bet = dict(bet_to_place, amount=max_wager)
     retry_send_payload = build_send_payload(game, retry_bet, actual_handicap, actual_odds, bet_type, team)
