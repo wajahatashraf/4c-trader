@@ -15,6 +15,14 @@ from session import lock, relogin
 from telegram import *
 
 
+# ── Retry tuning for the server's "Hitting game too fast" / "Game is not
+# available" responses (a per-game rate limit on the book side) ──
+_MAX_FETCH_RETRIES = 8          # max place_bet attempts when a rematch+retry is needed
+_REMATCH_WAIT_S = 0.5           # spacing before a rematch+retry after a busy-game error
+_RESUBMIT_SPACING_S = 0.6       # spacing before re-adding an accepted SaveBet line change,
+                                # so the back-to-back SaveBet doesn't trip the rate limit
+
+
 # ═══════════════════════════════════════════════════════════════
 #  PLACE BET  (2-step: SaveBet → confirmBet)
 # ═══════════════════════════════════════════════════════════════
@@ -172,23 +180,12 @@ def place_bet(game, bet_to_place, attempt=1, max_attempts=3,
                         return result
 
                 # "Game is not available" or "Hitting game too fast" → rematch + retry (up to 8)
-                _max_fetch_retries = 8
-                if (errors_contain(all_add_errors, "game is not available") or
-                        errors_contain(all_add_errors, "hitting game too fast")):
-                    if attempt < _max_fetch_retries:
-                        label = "Hitting game too fast" if errors_contain(all_add_errors, "hitting game too fast") else "Game is not available"
-                        print(f"🔄 AddBet '{label}' — rematch + retry ({attempt + 1}/{_max_fetch_retries}, 0.5s wait)")
-                        time.sleep(0.5)
-                        refreshed = _refresh_and_match(game, bet_to_place, is_aggregator_bet)
-                        if not refreshed:
-                            total_retries = (retries_attempted or 0) + attempt
-                            return _fail(game, bet_to_place, f"AddBet error: {add_err_msg}", expected_vs_actual,
-                                         start_time, is_aggregator_bet, retries_attempted=total_retries)
-                        return place_bet(refreshed, bet_to_place, attempt + 1, _max_fetch_retries,
-                                         start_time, is_aggregator_bet, retries_attempted=retries_attempted)
-                    total_retries = (retries_attempted or 0) + attempt - 1
-                    return _fail(game, bet_to_place, f"AddBet error: {add_err_msg}", expected_vs_actual,
-                                 start_time, is_aggregator_bet, retries_attempted=total_retries)
+                busy_result = _retry_on_busy_game(
+                    all_add_errors, f"AddBet error: {add_err_msg}", game, bet_to_place,
+                    expected_vs_actual, attempt, start_time, is_aggregator_bet,
+                    retries_attempted, where="AddBet")
+                if busy_result is not None:
+                    return busy_result
 
                 return _fail(game, bet_to_place, f"AddBet error: {add_err_msg}",
                              expected_vs_actual, start_time, is_aggregator_bet,
@@ -329,23 +326,11 @@ def place_bet(game, bet_to_place, attempt=1, max_attempts=3,
                         return result
 
                 # "Hitting game too fast" or "Game is not available" → full rematch + retry, max 8 tries
-                _max_fetch_retries = 8
-                if (errors_contain(all_errors, "hitting game too fast") or
-                        errors_contain(all_errors, "game is not available")):
-                    if attempt < _max_fetch_retries:
-                        label = "Hitting game too fast" if errors_contain(all_errors, "hitting game too fast") else "Game is not available"
-                        print(f"🔄 '{label}' — rematch + retry ({attempt + 1}/{_max_fetch_retries}, 0.5s wait)")
-                        time.sleep(0.5)
-                        refreshed = _refresh_and_match(game, bet_to_place, is_aggregator_bet)
-                        if not refreshed:
-                            total_retries = (retries_attempted or 0) + attempt
-                            return _fail(game, bet_to_place, error_msg, expected_vs_actual,
-                                         start_time, is_aggregator_bet, retries_attempted=total_retries)
-                        return place_bet(refreshed, bet_to_place, attempt + 1, _max_fetch_retries,
-                                         start_time, is_aggregator_bet, retries_attempted=retries_attempted)
-                    total_retries = (retries_attempted or 0) + attempt - 1
-                    return _fail(game, bet_to_place, error_msg, expected_vs_actual,
-                                 start_time, is_aggregator_bet, retries_attempted=total_retries)
+                busy_result = _retry_on_busy_game(
+                    all_errors, error_msg, game, bet_to_place, expected_vs_actual,
+                    attempt, start_time, is_aggregator_bet, retries_attempted)
+                if busy_result is not None:
+                    return busy_result
 
                 # Generic error
                 error_result = {"success": False, "error": error_msg, "response": save_response}
@@ -387,6 +372,12 @@ def place_bet(game, bet_to_place, attempt=1, max_attempts=3,
                         if new_line_handicap is not None:
                             expected_vs_actual["actual_handicap"] = new_line_handicap
 
+                        # The book just moved the line on SaveBet; firing AddBet→SaveBet
+                        # again immediately trips the per-game "Hitting game too fast"
+                        # rate limit (observed SaveBet→SaveBet gaps ~0.4s fail 100% of the
+                        # time). Space the re-submit so the second SaveBet lands ~0.9s out.
+                        time.sleep(_RESUBMIT_SPACING_S)
+
                         # ── Re-do STEP 1: AddBet with new ID ──
                         try:
                             re_add_payload = [bet_detail]
@@ -409,6 +400,12 @@ def place_bet(game, bet_to_place, attempt=1, max_attempts=3,
                                     all_re_add_errors = re_add_bet_errs + re_add_item_errs
                                     re_add_err_msg = "; ".join(str(e) for e in all_re_add_errors)
                                     print(f"❌ AddBet re-submit errors: {re_add_err_msg}")
+                                    busy_result = _retry_on_busy_game(
+                                        all_re_add_errors, f"AddBet re-submit error: {re_add_err_msg}",
+                                        game, bet_to_place, expected_vs_actual, attempt, start_time,
+                                        is_aggregator_bet, retries_attempted, where="AddBet re-submit")
+                                    if busy_result is not None:
+                                        return busy_result
                                     return _fail(game, bet_to_place, f"AddBet re-submit error: {re_add_err_msg}",
                                                  expected_vs_actual, start_time, is_aggregator_bet,
                                                  retries_attempted=retries_attempted)
@@ -476,6 +473,12 @@ def place_bet(game, bet_to_place, attempt=1, max_attempts=3,
                                     all_re_errors = re_bet_errs + re_item_errs
                                     re_err_msg = "; ".join(str(e) for e in all_re_errors)
                                     print(f"❌ SaveBet re-submit errors: {re_err_msg}")
+                                    busy_result = _retry_on_busy_game(
+                                        all_re_errors, f"SaveBet re-submit error: {re_err_msg}",
+                                        game, bet_to_place, expected_vs_actual, attempt, start_time,
+                                        is_aggregator_bet, retries_attempted, where="SaveBet re-submit")
+                                    if busy_result is not None:
+                                        return busy_result
                                     return _fail(game, bet_to_place, f"SaveBet re-submit error: {re_err_msg}",
                                                  expected_vs_actual, start_time, is_aggregator_bet,
                                                  retries_attempted=retries_attempted)
@@ -679,6 +682,37 @@ def _refresh_and_match(game, bet_to_place, is_aggregator_bet):
     }
     matched, _, _ = match_game_with_retry(payload, max_retries=1)
     return matched
+
+
+def _retry_on_busy_game(all_errors, error_msg, game, bet_to_place, expected_vs_actual,
+                        attempt, start_time, is_aggregator_bet, retries_attempted, where=""):
+    """Handle the book's per-game rate limit ('Hitting game too fast') and transient
+    'Game is not available' errors with a spaced rematch + retry via place_bet.
+
+    Returns a result dict when it owns the outcome (retry scheduled, or terminal fail
+    after exhausting attempts). Returns None when the error is neither of these, so the
+    caller can fall through to its own handling.
+    """
+    if not (errors_contain(all_errors, "hitting game too fast") or
+            errors_contain(all_errors, "game is not available")):
+        return None
+
+    label = "Hitting game too fast" if errors_contain(all_errors, "hitting game too fast") else "Game is not available"
+    prefix = f"{where} " if where else ""
+    if attempt < _MAX_FETCH_RETRIES:
+        print(f"🔄 {prefix}'{label}' — rematch + retry ({attempt + 1}/{_MAX_FETCH_RETRIES}, {_REMATCH_WAIT_S}s wait)")
+        time.sleep(_REMATCH_WAIT_S)
+        refreshed = _refresh_and_match(game, bet_to_place, is_aggregator_bet)
+        if not refreshed:
+            total_retries = (retries_attempted or 0) + attempt
+            return _fail(game, bet_to_place, error_msg, expected_vs_actual,
+                         start_time, is_aggregator_bet, retries_attempted=total_retries)
+        return place_bet(refreshed, bet_to_place, attempt + 1, _MAX_FETCH_RETRIES,
+                         start_time, is_aggregator_bet, retries_attempted=retries_attempted)
+
+    total_retries = (retries_attempted or 0) + attempt - 1
+    return _fail(game, bet_to_place, error_msg, expected_vs_actual,
+                 start_time, is_aggregator_bet, retries_attempted=total_retries)
 
 
 def _relogin_and_retry(game, bet_to_place, sport_name, attempt, max_attempts,
