@@ -10,7 +10,7 @@ from datetime import datetime
 
 import pytz
 
-from browser import create_driver, extract_jwt_from_network_logs
+from browser import create_driver, extract_jwt_from_network_logs, log_token_claims
 from config import LOGIN_URL, USERNAME, PASSWORD
 from telegram import send_telegram_message
 
@@ -177,6 +177,7 @@ def soft_relogin():
         current_token = token
         dur = time.time() - t0
         print(f"✅ Soft relogin succeeded in {dur:.2f}s — token refreshed: {token[:30]}...")
+        log_token_claims(token, where="soft-relogin")
 
         try:
             now_str = datetime.now(_CENTRAL).strftime("%Y-%m-%d %H:%M %Z")
