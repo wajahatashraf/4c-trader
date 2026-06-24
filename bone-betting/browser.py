@@ -37,6 +37,18 @@ def decode_jwt_claims(token):
         return None
 
 
+def token_seconds_remaining(token, now=None):
+    """Seconds until the token's `exp` claim (negative if already expired), or
+    None if there's no usable exp. Never raises."""
+    claims = decode_jwt_claims(token)
+    if not claims:
+        return None
+    exp = claims.get("exp")
+    if not isinstance(exp, (int, float)):
+        return None
+    return int(exp) - int(now if now is not None else time.time())
+
+
 def log_token_claims(token, where=""):
     """Read-only token-probe: decode the JWT payload and log ONLY the claims
     (never the raw signed token — it's a live bearer credential). The book uses

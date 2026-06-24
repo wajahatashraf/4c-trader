@@ -10,7 +10,7 @@ import time
 
 import psutil
 
-from browser import timed_call_api
+from browser import timed_call_api, token_seconds_remaining
 from config import (
     HEALTH_CHECK_INTERVAL,
     RAM_CHECK_INTERVAL,
@@ -22,6 +22,11 @@ from config import (
 )
 from session import lock, _safe_relogin, kill_zombie_chromes
 from telegram import send_telegram_message
+
+# Refresh the book's JWT this many seconds BEFORE its `exp`, so a bet never
+# discovers a dead session mid-flight. The token lasts ~2h; this fires the
+# proactive soft relogin in the last couple of minutes of its life.
+TOKEN_REFRESH_BUFFER_S = 120
 
 
 # bone.ag returns this when the JWT was kicked by another login. Only shows
@@ -76,6 +81,26 @@ def session_health_check_loop():
 
         try:
             if session.relogin_in_progress or session.bet_in_progress:
+                time.sleep(HEALTH_CHECK_INTERVAL)
+                continue
+
+            # ── Proactive token refresh ──
+            # The book's JWT carries an `exp` (~2h life). Decode it locally (no
+            # network) and soft-relogin shortly BEFORE it lapses, so a bet never
+            # has to discover a dead session and pay the reactive relogin cost.
+            # Falls through to the normal probe when there's no usable exp.
+            remaining = token_seconds_remaining(session.current_token)
+            if (remaining is not None and remaining <= TOKEN_REFRESH_BUFFER_S
+                    and not session.relogin_in_progress):
+                print(f"⏰ Token exp in {remaining}s (≤ {TOKEN_REFRESH_BUFFER_S}s) — "
+                      f"proactive soft relogin (Bone)")
+                try:
+                    _safe_relogin()
+                    new_remaining = token_seconds_remaining(session.current_token)
+                    last_health_check_status = f"PROACTIVE_REFRESH (new exp in {new_remaining}s)"
+                    print(f"✅ Proactive token refresh OK — new token exp in {new_remaining}s (Bone)")
+                except Exception as e:
+                    print(f"❌ Proactive token refresh failed: {e}")
                 time.sleep(HEALTH_CHECK_INTERVAL)
                 continue
 
