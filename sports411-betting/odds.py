@@ -56,6 +56,26 @@ def calculate_win(amount, odds):
 
 
 # ═══════════════════════════════════════════════════════════════
+#  TEAM NORMALIZATION
+# ═══════════════════════════════════════════════════════════════
+
+def normalize_team(team):
+    """Normalize team string to handle typos and 3-way soccer outcomes.
+    Mirrors the bone/paradise convention: away->visitor, draw aliases->draw."""
+    if not team:
+        return team
+    t = team.strip().lower()
+    if t in ("visitor", "vistor", "vistior", "visotr", "away", "vis"):
+        return "visitor"
+    if t in ("home", "hom"):
+        return "home"
+    # 1X2 soccer moneyline — the draw outcome.
+    if t in ("draw", "d", "x", "tie"):
+        return "draw"
+    return t
+
+
+# ═══════════════════════════════════════════════════════════════
 #  SPORTS411 LINE DATA EXTRACTION
 # ═══════════════════════════════════════════════════════════════
 
@@ -78,6 +98,7 @@ def extract_from_line(line, bet_type, team):
     """Extract (handicap, odds) from a specific derivative line dict."""
     if not line:
         return None, None
+    team = normalize_team(team)
     try:
         if bet_type == "spread":
             h = float(line.get("hsprdt" if team == "home" else "vsprdt", 0))
@@ -89,7 +110,13 @@ def extract_from_line(line, bet_type, team):
             o = int(line.get("ovoddst" if is_over else "unoddst", 0))
             return h, o
         elif bet_type == "moneyline":
-            raw = line.get("hoddst" if team == "home" else "voddst")
+            # 1X2 soccer adds the draw price in `drawoddst`.
+            if team == "draw":
+                raw = line.get("drawoddst")
+            elif team == "home":
+                raw = line.get("hoddst")
+            else:  # visitor
+                raw = line.get("voddst")
             if raw is None:
                 return None, None
             return None, int(raw)
@@ -159,6 +186,7 @@ def extract_line_data(game, bet_type, team):
     if not main_line:
         return None, None, None
 
+    team = normalize_team(team)
     try:
         if bet_type == "spread":
             if team == "home":
@@ -179,7 +207,10 @@ def extract_line_data(game, bet_type, team):
             return main_line, handicap, odds
 
         elif bet_type == "moneyline":
-            if team == "home":
+            # 1X2 soccer adds the draw price in `drawoddst`.
+            if team == "draw":
+                raw = main_line.get("drawoddst")
+            elif team == "home":
                 raw = main_line.get("hoddst")
             else:  # visitor
                 raw = main_line.get("voddst")

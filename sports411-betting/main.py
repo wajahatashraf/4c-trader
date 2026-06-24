@@ -40,6 +40,15 @@ def api_place_bet():
     if not payload:
         return jsonify({"error": "No payload provided"}), 400
 
+    # Normalize 3-way soccer ML aliases so the rest of the code only ever sees
+    # bet_type=="moneyline" with team="draw" as a third valid value (same
+    # convention as the bone/paradise bots).
+    bet_to_place = payload.get("bet_to_place")
+    if isinstance(bet_to_place, dict) and isinstance(bet_to_place.get("type"), str):
+        _raw_type = bet_to_place["type"].strip().lower()
+        if _raw_type in ("moneyline1x2", "moneyline_1x2", "moneyline-1x2", "moneyline_3way", "moneyline3way"):
+            bet_to_place["type"] = "moneyline"
+
     # ── Idempotency check (before lock — fast reject) ──
     tx_id = payload.get("tx_id")
     if tx_id is not None and tx_id in session.already_processed_txids:
@@ -192,6 +201,45 @@ def api_live_games():
         })
     except Exception as e:
         return jsonify({"error": str(e)}), 500
+
+
+@app.route("/api/matched-games", methods=["GET"])
+def api_matched_games():
+    """
+    Match Sports411 schedule games to 4Casters games by team + start time.
+    Query param: ?league=MLB (or WORLD-CUP). Omit to do both. Read-only.
+    """
+    from fourc_games import fetch_fourcaster_games
+    from matcher import match_games, tolerance_for
+
+    requested = request.args.get("league", "").upper()
+    leagues = [requested] if requested else ["MLB", "WORLD-CUP"]
+
+    out = {}
+    for lg in leagues:
+        try:
+            s411_games, _ = fetch_live_games(sport=lg)
+            fourc_games = fetch_fourcaster_games(lg)
+            matched, s411_unmatched, fourc_unmatched = match_games(
+                list(s411_games.values()), fourc_games, tolerance_minutes=tolerance_for(lg)
+            )
+            out[lg] = {
+                "tolerance_minutes": tolerance_for(lg),
+                "counts": {
+                    "sports411": len(s411_games),
+                    "fourcaster": len(fourc_games),
+                    "matched": len(matched),
+                    "sports411_unmatched": len(s411_unmatched),
+                    "fourcaster_unmatched": len(fourc_unmatched),
+                },
+                "matched": matched,
+                "sports411_unmatched": s411_unmatched,
+                "fourcaster_unmatched": fourc_unmatched,
+            }
+        except Exception as e:
+            out[lg] = {"error": str(e)}
+
+    return jsonify(out)
 
 
 @app.route("/api/health-status", methods=["GET"])

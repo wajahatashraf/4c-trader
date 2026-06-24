@@ -11,7 +11,7 @@ import uuid as uuid_lib
 from browser import timed_call_api, get_session_id, extract_rtqname
 from config import WAGER_URL, SETRT_URL, GETMAXRISK_URL, USEFREEPLAYS_URL, USER_ID, SPORT_META
 from game_matcher import fetch_live_games
-from odds import format_odds, odds_within_tolerance, extract_line_data, calculate_win, find_matching_line, extract_from_line
+from odds import format_odds, odds_within_tolerance, extract_line_data, calculate_win, find_matching_line, extract_from_line, normalize_team
 from session import lock, relogin, get_driver_generation
 from telegram import (
     send_telegram_message,
@@ -35,6 +35,10 @@ def _ensure_list(obj):
 
 # Sports411 play-type codes embedded in betId: {idgm}_{idlg}_{play}_{fam}_{idx}
 # Observed from browser: spread_home=1, spread_visitor=0, total_visitor(over)=2, total_home(under)=3, moneyline_visitor=4, moneyline_home=5
+# Soccer 1X2 reuses moneyline home=5 / visitor=4 and adds draw=6 (verified
+# read-only via GetMaxRiskAsync + betId scan; draw price lives in `drawoddst`).
+# Following the bone/paradise convention, 3-way is just bet_type="moneyline"
+# with team="draw" as a third value (aliases normalized via normalize_team).
 _PLAY_VALUES = {
     ("total",     "over"):    "2",
     ("total",     "under"):   "3",
@@ -42,12 +46,13 @@ _PLAY_VALUES = {
     ("total",     "visitor"): "2",   # aggregator uses "visitor" to mean over
     ("moneyline", "home"):    "5",
     ("moneyline", "visitor"): "4",
+    ("moneyline", "draw"):    "6",   # 1X2 soccer draw outcome
     ("spread",    "home"):    "1",
     ("spread",    "visitor"): "0",
 }
 
 def _get_play_value(bet_type, team):
-    return _PLAY_VALUES.get((bet_type, team), "0")
+    return _PLAY_VALUES.get((bet_type, normalize_team(team)), "0")
 
 
 def _format_points_for_bet(points, bet_type):
@@ -91,9 +96,14 @@ def _build_derivatives_list(game, idgm, idlg, fam_game, bet_type, team, selected
                 else:
                     points = float(line.get("unt", 0))
                     odds = int(line.get("unoddst", 0))
-            else:  # moneyline
+            else:  # moneyline (incl. 1X2 draw)
                 points = 0.0
-                raw_odds = line.get("hoddst" if team == "home" else "voddst")
+                if team == "draw":
+                    raw_odds = line.get("drawoddst")
+                elif team == "home":
+                    raw_odds = line.get("hoddst")
+                else:  # visitor / away
+                    raw_odds = line.get("voddst")
                 odds = int(raw_odds) if raw_odds is not None else 0
         except (TypeError, ValueError):
             continue
@@ -145,7 +155,7 @@ def _format_points_display(points):
 def _build_bet_object(game, bet_to_place, matched_line=None, selected_index=0):
     """Build the Bet object for the Sports411 SendBets payload."""
     bet_type = (bet_to_place.get("type") or "spread").lower()
-    team = (bet_to_place.get("team") or "visitor").lower()
+    team = normalize_team(bet_to_place.get("team") or "visitor")
     amount = float(bet_to_place.get("amount", 0))
 
     idgm = str(game.get("idgm", ""))
@@ -180,10 +190,13 @@ def _build_bet_object(game, bet_to_place, matched_line=None, selected_index=0):
 
     if bet_type == "moneyline":
         handicap = 0.0
-        if team == "home":
+        if team == "draw":
+            team_name = "Draw"
+            team_number = 2
+        elif team == "home":
             team_name = htm
             team_number = 0
-        else:
+        else:  # visitor
             team_name = vtm
             team_number = 1
     elif bet_type == "spread":

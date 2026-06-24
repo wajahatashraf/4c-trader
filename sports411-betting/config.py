@@ -34,6 +34,19 @@ TELEGRAM_BOT_TOKEN = os.getenv(
 )
 FAILED_BET_CHAT_ID = "-5058177587"
 
+# ── 4Casters API (read-only: upcoming games for matching) ──
+# Same endpoint the polymarket-poller uses to fetch 4casters games by league.
+FOURCASTERS_API_URL = os.getenv(
+    "FOURCASTERS_API_URL", "https://api.4casters.io/exchange/v2/getGames"
+)
+FOURCASTERS_TOKEN = os.getenv(
+    "FOURCASTERS_TOKEN",
+    "6e72e1feb75049e8cfd746062fb088a32c57a6dfb57d60cf92e93bb05293d00944ca483d01d6d3b4dab37149cd53e705d57c45ef939588248e3aea146a6c047d96442cb578412216828ec60f0b505e7140243c80742ad53e12f5bd11066e87ad44abdba6b110421edd0d94bff7160a0e92d3c3fabc1116fe67476f45d6378060",
+)
+
+# Timezone Sports411 stamps its schedule (gmdt/gmtm) in — US Eastern.
+SPORTS411_TZ = "America/New_York"
+
 # ── Sports411 API URLs ──
 SCHEDULE_URL = "https://be.sports411.ag/gateway/BetslipProxy.aspx/GetSchedule"
 WAGER_URL = "https://be.sports411.ag/gateway/BetslipProxy.aspx/SendBets"
@@ -43,12 +56,15 @@ USEFREEPLAYS_URL = "https://be.sports411.ag/gateway/BetslipProxy.aspx/UseFreePla
 
 # ── League IDs (LeaguesIdList values) ──
 # NBA game lines = "3", NBA 1st halves = "202"
+# WORLD-CUP = "12641" (FIFA World Cup match lines, idsport=SOC; the other
+#   World Cup regions are futures/props on idsport TNT/MU and are not game lines)
 SPORT_VALUES = {
     "NBA": "3",
     "NHL": "7",
     "MLB": "5",
     "ATP": "15961",
     "WTA": "15958",
+    "WORLD-CUP": "12641",
 }
 
 SPORT_ALIASES = {

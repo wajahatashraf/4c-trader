@@ -51,6 +51,18 @@ def get_chrome_major_version():
         except Exception:
             raise RuntimeError("Google Chrome not found on Linux")
 
+    elif system == "Darwin":
+        try:
+            output = subprocess.check_output(
+                ["/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "--version"],
+                stderr=subprocess.DEVNULL,
+            ).decode()
+            version = re.search(r"(\d+)\.", output).group(1)
+            print(f"Detected Chrome version: {output.strip()}")
+            return int(version)
+        except Exception:
+            raise RuntimeError("Google Chrome not found on macOS")
+
     else:
         raise RuntimeError(f"Unsupported OS: {system}")
 
