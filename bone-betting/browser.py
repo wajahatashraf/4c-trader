@@ -3,6 +3,7 @@
 # Chrome driver creation, login, JS-based API calls
 # ─────────────────────────────────────────────────────────────
 
+import base64
 import json
 import os
 import platform
@@ -20,6 +21,45 @@ from selenium.webdriver.support.ui import WebDriverWait
 from config import LOGIN_URL, MAIN_URL, USERNAME, PASSWORD
 
 warnings.filterwarnings("ignore", category=ResourceWarning)
+
+
+def decode_jwt_claims(token):
+    """Return the JWT payload claims as a dict, or None if not decodable.
+    Read-only and never raises — the signature segment is ignored, so no secret
+    or verification is needed just to read claims like `exp`."""
+    try:
+        if not token or token.count(".") < 2:
+            return None
+        seg = token.split(".")[1]
+        seg += "=" * (-len(seg) % 4)
+        return json.loads(base64.urlsafe_b64decode(seg))
+    except Exception:
+        return None
+
+
+def log_token_claims(token, where=""):
+    """Read-only token-probe: decode the JWT payload and log ONLY the claims
+    (never the raw signed token — it's a live bearer credential). The book uses
+    abbreviated claim names, so we also flag any value that looks like a unix
+    timestamp and show seconds-from-now for each. Never raises."""
+    tag = f" {where}" if where else ""
+    try:
+        claims = decode_jwt_claims(token)
+        if claims is None:
+            print(f"🔑 [token-probe]{tag} not a JWT / undecodable", flush=True)
+            return
+        now = int(time.time())
+        ts_like = {k: v for k, v in claims.items()
+                   if isinstance(v, (int, float)) and 1_000_000_000 < v < 20_000_000_000}
+        secs_from_now = {k: int(v) - now for k, v in ts_like.items()}
+        print(
+            f"🔑 [token-probe]{tag} claim_keys={sorted(claims.keys())} "
+            f"claims={json.dumps(claims, default=str)} "
+            f"ts_like={ts_like} secs_from_now={secs_from_now} now={now}",
+            flush=True,
+        )
+    except Exception as exc:
+        print(f"🔑 [token-probe]{tag} decode failed: {exc}", flush=True)
 
 
 # ═══════════════════════════════════════════════════════════════
@@ -341,6 +381,7 @@ def create_driver(headless=True, max_retries=10):
                 raise RuntimeError("JWT Token not found after login!")
 
             print(f"✅ Login successful! Token: {token[:50]}...")
+            log_token_claims(token, where="full-login")
 
             # ── Capture wGBS right after login while page & logs are fresh ──
             # print("[*] Extracting wGBS fingerprint...")
