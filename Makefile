@@ -1,5 +1,6 @@
 .PHONY: help \
     deploy-betwar-betting-merged \
+    deploy-bone-betting-server \
     deploy-paradise-betting-server \
     deploy-love23-betting-server deploy-love23-scraper deploy-love23-scraper-ps3838 \
     deploy-playersfantasy-betting-server deploy-playersfantasy-scraper deploy-amapola-betting-server \
@@ -10,6 +11,7 @@ help:
 	@echo ""
 	@echo "Betting servers:"
 	@echo "  deploy-betwar-betting-merged     Build, push, and deploy betwar betting merged"
+	@echo "  deploy-bone-betting-server       Build, push, and deploy bone betting"
 	@echo "  deploy-paradise-betting-server   Build, push, and deploy paradise betting"
 	@echo "  deploy-love23-betting-server     Build, push, and deploy love23 betting"
 	@echo "  deploy-playersfantasy-betting-server  Build, push, and deploy playersfantasy betting"
@@ -28,6 +30,10 @@ help:
 deploy-betwar-betting-merged:
 	./betwar-betting-merged/tools/manual-deployment/template.sh
 	./betwar-betting-merged/tools/manual-deployment/deploy.sh
+
+deploy-bone-betting-server:
+	./bone-betting/tools/manual-deployment/template.sh
+	./bone-betting/tools/manual-deployment/deploy.sh
 
 deploy-paradise-betting-server:
 	./paradise-betting/tools/manual-deployment/template.sh
@@ -57,7 +63,7 @@ deploy-playersfantasy-scraper:
 	./playersfantasy-scraper/tools/manual-deployment/template.sh
 	./playersfantasy-scraper/tools/manual-deployment/deploy.sh
 
-deploy-all-betting: deploy-betwar-betting-merged deploy-paradise-betting-server deploy-love23-betting-server deploy-playersfantasy-betting-server deploy-amapola-betting-server
+deploy-all-betting: deploy-betwar-betting-merged deploy-bone-betting-server deploy-paradise-betting-server deploy-love23-betting-server deploy-playersfantasy-betting-server deploy-amapola-betting-server
 
 deploy-all-scrapers: deploy-love23-scraper deploy-playersfantasy-scraper
 
