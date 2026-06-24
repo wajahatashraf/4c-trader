@@ -26,6 +26,20 @@ from scheduler import start_scheduler, _is_active_hours, _now_central, START_HOU
 app = Flask(__name__)
 
 
+def _calc_to_win(risk, american_odds):
+    """to-win amount from the risk and the ACTUAL American odds we got on the book."""
+    try:
+        risk_f = float(risk)
+        odds = int(float(american_odds))
+    except (TypeError, ValueError):
+        return None
+    if odds > 0:
+        return round(risk_f * (odds / 100), 2)
+    if odds < 0:
+        return round(risk_f * (100 / abs(odds)), 2)
+    return round(risk_f, 2)
+
+
 # ═══════════════════════════════════════════════════════════════
 #  PLACE BET ENDPOINT
 # ═══════════════════════════════════════════════════════════════
@@ -125,6 +139,12 @@ def api_place_bet():
         visitor, home = get_team_names(game)
         matchup = f"{visitor} @ {home}".strip(" @")
         if result.get("success"):
+            final_odds = new_odds if odds_different else expected_odds
+            _wagers = (result.get("readback") or {}).get("wagers") or []
+            actual_risk = _wagers[0].get("risk") if _wagers else None
+            if actual_risk is None:
+                actual_risk = bet_to_place_info.get("amount")
+            to_win = _calc_to_win(actual_risk, final_odds)
             report_log.emit(
                 "bet_placed",
                 req_id=req_id,
@@ -135,7 +155,9 @@ def api_place_bet():
                 team=bet_to_place_info.get("team"),
                 amount=bet_to_place_info.get("amount"),
                 expected_odds=expected_odds,
-                final_odds=new_odds if odds_different else expected_odds,
+                final_odds=final_odds,
+                risk=actual_risk,
+                to_win=to_win,
                 handicap=bet_to_place_info.get("handicap"),
                 ticket=result.get("ticket_number"),
                 attempts=result.get("attempts", 1),

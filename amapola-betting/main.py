@@ -20,6 +20,20 @@ from telegram import route_notification, send_no_game_notification
 app = Flask(__name__)
 
 
+def _calc_to_win(risk, american_odds):
+    """to-win amount from the risk and the ACTUAL American odds we got on the book."""
+    try:
+        risk_f = float(risk)
+        odds = int(float(american_odds))
+    except (TypeError, ValueError):
+        return None
+    if odds > 0:
+        return round(risk_f * (odds / 100), 2)
+    if odds < 0:
+        return round(risk_f * (100 / abs(odds)), 2)
+    return round(risk_f, 2)
+
+
 # ═══════════════════════════════════════════════════════════════
 #  PLACE BET ENDPOINT
 # ═══════════════════════════════════════════════════════════════
@@ -124,6 +138,12 @@ def api_place_bet():
 
         matchup = f"{game.get('Team1ID', '')} @ {game.get('Team2ID', '')}".strip(" @")
         if result.get("success"):
+            final_odds = new_odds if odds_different else expected_odds
+            _done_bets = (result.get("save_response") or {}).get("Bets") or []
+            actual_risk = _done_bets[0].get("Risk") if _done_bets else None
+            if actual_risk is None:
+                actual_risk = bet_to_place.get("amount")
+            to_win = _calc_to_win(actual_risk, final_odds)
             report_log.emit(
                 "bet_placed",
                 req_id=req_id,
@@ -134,7 +154,9 @@ def api_place_bet():
                 team=bet_to_place.get("team"),
                 amount=bet_to_place.get("amount"),
                 expected_odds=expected_odds,
-                final_odds=new_odds if odds_different else expected_odds,
+                final_odds=final_odds,
+                risk=actual_risk,
+                to_win=to_win,
                 handicap=bet_to_place.get("handicap"),
                 ticket=result.get("ticket_number"),
                 attempts=result.get("attempts", 1),
