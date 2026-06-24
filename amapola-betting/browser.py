@@ -23,20 +23,43 @@ from config import LOGIN_URL, MAIN_URL, USERNAME, PASSWORD
 warnings.filterwarnings("ignore", category=ResourceWarning)
 
 
-def log_token_claims(token, where=""):
-    """Read-only token-probe: decode the JWT payload and log ONLY the claims
-    (never the raw signed token — it's a live bearer credential). Used to
-    confirm whether the book's session token carries an expiry claim. The book
-    uses abbreviated claim names, so we also flag any value that looks like a
-    unix timestamp and show seconds-from-now for each. Never raises."""
-    tag = f" {where}" if where else ""
+def decode_jwt_claims(token):
+    """Return the JWT payload claims as a dict, or None if not decodable.
+    Read-only and never raises — the signature segment is ignored, so no secret
+    or verification is needed just to read claims like `exp`."""
     try:
         if not token or token.count(".") < 2:
-            print(f"🔑 [token-probe]{tag} not a JWT (no dotted segments)", flush=True)
-            return
+            return None
         seg = token.split(".")[1]
         seg += "=" * (-len(seg) % 4)
-        claims = json.loads(base64.urlsafe_b64decode(seg))
+        return json.loads(base64.urlsafe_b64decode(seg))
+    except Exception:
+        return None
+
+
+def token_seconds_remaining(token, now=None):
+    """Seconds until the token's `exp` claim (negative if already expired), or
+    None if there's no usable exp. Never raises."""
+    claims = decode_jwt_claims(token)
+    if not claims:
+        return None
+    exp = claims.get("exp")
+    if not isinstance(exp, (int, float)):
+        return None
+    return int(exp) - int(now if now is not None else time.time())
+
+
+def log_token_claims(token, where=""):
+    """Read-only token-probe: decode the JWT payload and log ONLY the claims
+    (never the raw signed token — it's a live bearer credential). The book uses
+    abbreviated claim names, so we also flag any value that looks like a unix
+    timestamp and show seconds-from-now for each. Never raises."""
+    tag = f" {where}" if where else ""
+    try:
+        claims = decode_jwt_claims(token)
+        if claims is None:
+            print(f"🔑 [token-probe]{tag} not a JWT / undecodable", flush=True)
+            return
         now = int(time.time())
         ts_like = {k: v for k, v in claims.items()
                    if isinstance(v, (int, float)) and 1_000_000_000 < v < 20_000_000_000}
