@@ -75,6 +75,7 @@ def _drain_pending_bets():
     import time as _time
     from bet_placer import place_bet
     from game_matcher import match_game_with_retry
+    from main import _extract_tx_ids, _record_tx_ids
 
     with pending_bets_lock:
         bets_to_process = list(pending_bets)
@@ -85,8 +86,12 @@ def _drain_pending_bets():
 
     print(f"🔄 Draining {len(bets_to_process)} queued bet(s)...")
     for payload in bets_to_process:
-        tx_id = payload.get("tx_id")
-        if tx_id is not None and tx_id in already_processed_txids:
+        # Same id-set logic as the immediate path: span both the singular tx_id
+        # (1x2) and the tx_ids array (legacy 2-way packaged fills).
+        tx_ids = _extract_tx_ids(payload)
+        tx_id = tx_ids[0] if tx_ids else None
+        # Any-overlap = duplicate: if ANY id was already processed, skip.
+        if any(t in already_processed_txids for t in tx_ids):
             print(f"⏭️ Queued bet tx_id={tx_id} already processed, skipping")
             continue
         try:
@@ -99,9 +104,8 @@ def _drain_pending_bets():
             is_aggregator = payload.get("is_aggregator_bet", False)
             result = place_bet(game, payload["bet_to_place"], start_time=start_time,
                                is_aggregator_bet=is_aggregator)
-            if result.get("success") and tx_id is not None:
-                already_processed_txids.insert(0, tx_id)
-                already_processed_txids[:] = already_processed_txids[:250]
+            if result.get("success") and tx_ids:
+                _record_tx_ids(tx_ids)
             print(f"{'✅' if result.get('success') else '❌'} Queued bet tx_id={tx_id}: {result.get('success')}")
         except Exception as e:
             print(f"❌ Queued bet tx_id={tx_id} failed: {e}")
