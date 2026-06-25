@@ -225,7 +225,7 @@ def send_no_game_notification(payload, mismatch_data, time_taken=None,
     team_names = payload.get("team_names", "Unknown Teams")
     amount = bet_to_place.get("amount", 0)
 
-    msg = f"⚠️ <b>NO MATCH FOUND (AM)</b>\n"
+    msg = f"⚠️ <b>NO MATCH FOUND (Bone)</b>\n"
     msg += f"Match ID: {match_id}\n"
     msg += f"Game: {team_names}\n"
     msg += (

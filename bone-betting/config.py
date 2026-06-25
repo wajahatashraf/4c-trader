@@ -73,7 +73,11 @@ SPORT_CONFIGS = {
         "sportSubType": "Concacaf Champions League",
         "period": 0,
     },
-    "WORLD-CUP": {"sportType": "Soccer", "sportSubType": "World Cup", "period": 0},
+    # Subtype is "Fifa World Cup" (NOT "World Cup") — verified live against
+    # bone.ag's GetSportOffering response: sportSubType="Fifa World Cup",
+    # SportSubTypeId=79268, CorrelationID "Socc-Fifa…". Querying "World Cup"
+    # returns an empty offering, so every WC soccer bet came back NO MATCH.
+    "WORLD-CUP": {"sportType": "Soccer", "sportSubType": "Fifa World Cup", "period": 0},
     "INTERNATIONAL-FRIENDLIES": {
         "sportType": "Soccer",
         "sportSubType": "International Friendlies",
