@@ -290,6 +290,9 @@ def place_bet(game, bet_to_place, attempt=1, max_attempts=3,
             "ControlCode": control_code,
             "FinalLine": final_line,
             "FinalPrice": final_price,
+            # Fixed price: carrying an explicit price makes GBS lock this wager in
+            # at the American odds we send instead of re-pricing at the current line.
+            "FinalMoney": final_price,
             "GameNum": game_number,
             "PeriodNumber": period_number,
             "PlayCount": 0,
@@ -299,8 +302,13 @@ def place_bet(game, bet_to_place, attempt=1, max_attempts=3,
             "RoundRobinValue": 0,
             "AmountEntered": "RiskAmt",
             "ArAmount": None,
-            "pitcher1ReqFlag": True,
-            "pitcher2ReqFlag": True,
+            # Action (not listed pitchers): "N" = no pitcher requirement, so the
+            # bet stands regardless of who starts. ("Y" = listed pitchers, which
+            # voids on a pitching change.) Pitcher names left empty to match.
+            "Pitcher1ReqFlag": "N",
+            "Pitcher2ReqFlag": "N",
+            "Pitcher1Name": "",
+            "Pitcher2Name": "",
         }],
     }
     if wgbs_value is not None:

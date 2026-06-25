@@ -170,8 +170,9 @@ def place_bet(game, bet_to_place, attempt=1, max_attempts=3,
                 add_err_msg = "; ".join(str(e) for e in all_add_errors)
                 print(f"❌ AddBet errors: {add_err_msg}")
 
-                # "Exceeds your account setting limit" → retry with limit, then 50%, then 50%
-                if errors_contain(all_add_errors, "exceeds your account setting limit"):
+                # Max-wager / account cap ("Exceeds your account setting limit"
+                # or "Your maximum wager is X …") → retry at the cap, then 50%, then 25%
+                if errors_contain_max_wager_limit(all_add_errors):
                     result = _handle_max_wager_limit_retry(
                         all_add_errors, game, bet_to_place, expected_vs_actual,
                         start_time, is_aggregator_bet, retries_attempted=retries_attempted
@@ -287,8 +288,8 @@ def place_bet(game, bet_to_place, attempt=1, max_attempts=3,
             if result is not None:
                 return result
 
-        # ── Top-level exceeds account setting limit error ──
-        if top_desc and "exceeds your account setting limit" in top_desc.lower():
+        # ── Top-level max-wager / account cap error ──
+        if top_desc and is_max_wager_limit_error(top_desc):
             result = _handle_max_wager_limit_retry(
                 [save_response], game, bet_to_place, expected_vs_actual,
                 start_time, is_aggregator_bet, retries_attempted=retries_attempted
@@ -317,7 +318,7 @@ def place_bet(game, bet_to_place, attempt=1, max_attempts=3,
                     return result
 
                 # Max wager limit retry
-                if errors_contain(all_errors, "exceeds your account setting limit"):
+                if errors_contain_max_wager_limit(all_errors):
                     result = _handle_max_wager_limit_retry(
                         all_errors, game, bet_to_place, expected_vs_actual,
                         start_time, is_aggregator_bet, retries_attempted=retries_attempted
@@ -757,8 +758,9 @@ def _handle_min_wager_retry(errors, game, bet_to_place, attempt,
 def _handle_max_wager_limit_retry(errors, game, bet_to_place, expected_vs_actual,
                                    start_time, is_aggregator_bet, retries_attempted=None):
     """
-    Handle 'Exceeds your account setting limit of X' error.
-    Retry sequence: limit amount → 50% of limit → 25% of limit → fail.
+    Handle a max-wager / account cap error, e.g. 'Exceeds your account setting
+    limit of X' or 'Your maximum wager is X until N hours before the game time'.
+    Retry sequence: cap amount → 50% of cap → 25% of cap → fail.
     Returns result or None if not applicable.
     """
     max_limit = extract_max_wager_limit(errors)
@@ -797,7 +799,7 @@ def _handle_max_wager_limit_retry(errors, game, bet_to_place, expected_vs_actual
 
         # Check if the retry itself hit the same limit error — try next amount
         retry_error = result.get("error", "")
-        if "exceeds your account setting limit" in retry_error.lower():
+        if is_max_wager_limit_error(retry_error):
             print(f"⚠️ ${retry_amount:,.2f} still exceeds limit — trying lower amount")
             continue
         else:

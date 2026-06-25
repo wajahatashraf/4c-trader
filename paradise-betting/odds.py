@@ -255,21 +255,46 @@ def extract_min_wager(errors):
     return None
 
 
+# Phrases the book uses to signal a per-wager max / account cap that carries a
+# dollar amount we can fall back to. Both are handled by extract_max_wager_limit
+# and the _handle_max_wager_limit_retry cascade.
+_MAX_WAGER_LIMIT_PHRASES = (
+    "exceeds your account setting limit",
+    "your maximum wager is",
+)
+
+# Regexes pairing each phrase with the dollar amount that follows it.
+#   'Exceeds your account setting limit of 3,000. You have 0 remaining...'
+#   'Your maximum wager is 7,500 until 16 hours before the game time'
+_MAX_WAGER_LIMIT_PATTERNS = (
+    r"exceeds your account setting limit of \$?\s*([\d,]+(?:\.\d+)?)",
+    r"your maximum wager is \$?\s*([\d,]+(?:\.\d+)?)",
+)
+
+
+def is_max_wager_limit_error(text):
+    """True if text matches any known max-wager / account-limit phrasing."""
+    t = (text or "").lower()
+    return any(phrase in t for phrase in _MAX_WAGER_LIMIT_PHRASES)
+
+
+def errors_contain_max_wager_limit(errors):
+    """True if any error in the list is a max-wager / account-limit error."""
+    return any(is_max_wager_limit_error(get_error_description(e)) for e in errors)
+
+
 def extract_max_wager_limit(errors):
     """
-    Return max wager limit if 'Exceeds your account setting limit' error found.
-    Parses: 'Exceeds your account setting limit of 3,000. You have 0 remaining...'
-    Returns the limit amount (e.g. 3000.0) or None.
+    Return the max wager limit if a max-wager / account-limit error is found.
+    Parses either:
+      'Exceeds your account setting limit of 3,000. You have 0 remaining...'
+      'Your maximum wager is 7,500 until 16 hours before the game time'
+    Returns the limit amount (e.g. 7500.0) or None.
     """
     for err in errors:
-        if isinstance(err, dict):
-            text = err.get("Description", "") or err.get("description", "") or str(err)
-        else:
-            text = str(err)
-        match = re.search(
-            r"exceeds your account setting limit of \$?\s*([\d,]+(?:\.\d+)?)",
-            text, re.IGNORECASE
-        )
-        if match:
-            return float(match.group(1).replace(",", ""))
+        text = get_error_description(err)
+        for pattern in _MAX_WAGER_LIMIT_PATTERNS:
+            match = re.search(pattern, text, re.IGNORECASE)
+            if match:
+                return float(match.group(1).replace(",", ""))
     return None
