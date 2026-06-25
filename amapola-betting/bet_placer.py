@@ -290,8 +290,9 @@ def place_bet(game, bet_to_place, attempt=1, max_attempts=3,
             "ControlCode": control_code,
             "FinalLine": final_line,
             "FinalPrice": final_price,
-            # Fixed price: carrying an explicit price makes GBS lock this wager in
-            # at the American odds we send instead of re-pricing at the current line.
+            # Fixed price: carry an explicit price so GBS locks this wager in at
+            # the American odds we matched instead of re-pricing at the current
+            # line. Mirrors the UI's ProcessTicket request.
             "FinalMoney": final_price,
             "GameNum": game_number,
             "PeriodNumber": period_number,
@@ -302,11 +303,13 @@ def place_bet(game, bet_to_place, attempt=1, max_attempts=3,
             "RoundRobinValue": 0,
             "AmountEntered": "RiskAmt",
             "ArAmount": None,
-            # Action (not listed pitchers): "N" = no pitcher requirement, so the
-            # bet stands regardless of who starts. ("Y" = listed pitchers, which
-            # voids on a pitching change.) Pitcher names left empty to match.
-            "Pitcher1ReqFlag": "N",
-            "Pitcher2ReqFlag": "N",
+            # Action (not listed pitchers): no pitcher requirement, so the bet
+            # stands regardless of who starts. GBS types these as booleans —
+            # the UI's AddToWager echoes "Pitcher1ReqFlag": false — so sending
+            # the string "N" here is what triggered the ProcessTicket SERVER_500.
+            # false = action; true = listed pitchers (voids on a pitching change).
+            "Pitcher1ReqFlag": False,
+            "Pitcher2ReqFlag": False,
             "Pitcher1Name": "",
             "Pitcher2Name": "",
         }],
