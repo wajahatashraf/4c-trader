@@ -561,7 +561,17 @@ def _handle_max_wager_retry(game, bet_to_place, max_wager, send_path,
     if retries_attempted is not None:
         msg += f"🔁 Retried {retries_attempted}x"
 
-    send_telegram_message(msg)
+    # A reduced bet where we placed far less than intended means most of the
+    # action got missed. If the shortfall (intended − placed) tops $1,000, flag
+    # it in the dedicated missed/failed-bet chat so the desk sees the gap.
+    try:
+        shortfall = float(original_amount) - float(max_wager)
+    except (TypeError, ValueError):
+        shortfall = 0
+    if shortfall > 1000:
+        send_failed_bet_message(msg)
+    else:
+        send_telegram_message(msg)
 
     print(f"✅ Max wager retry succeeded! Ticket: {retry_ticket} (amount: ${max_wager})")
     return {

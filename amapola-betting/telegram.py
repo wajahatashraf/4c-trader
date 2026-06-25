@@ -167,7 +167,17 @@ def send_bet_lower_limit_notification(game, original_bet, save_response,
     if retries_attempted is not None:
         msg += f"🔁 Retried {retries_attempted}x"
 
-    route_notification(msg, original_amount)
+    # A reduced bet where we placed far less than intended means most of the
+    # action got missed. If the shortfall (intended − placed) tops $1,000, flag
+    # it in the dedicated missed/failed-bet chat so the desk sees the gap.
+    try:
+        shortfall = float(original_amount) - float(placed_amount)
+    except (TypeError, ValueError):
+        shortfall = 0
+    if shortfall > 1000:
+        send_failed_bet_message(msg)
+    else:
+        route_notification(msg, original_amount)
 
 
 def send_bet_failure_notification(game, bet_to_place, error_details,
