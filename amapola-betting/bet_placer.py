@@ -236,6 +236,7 @@ def place_bet(game, bet_to_place, attempt=1, max_attempts=3,
 
     print(f"📋 AddToWager: game={game_number}, subWagerType={sub_wager_type}, "
           f"chosenTeamIdx={chosen_team_idx}")
+    print(f"📤 AddToWager REQUEST (full payload): {json.dumps(add_to_wager_payload)}")
 
     try:
         with lock:
@@ -322,6 +323,7 @@ def place_bet(game, bet_to_place, attempt=1, max_attempts=3,
     print(f"📦 ProcessTicket: game={game_number}, control={control_code}, "
           f"line={final_line}, price={format_odds(final_price)}, "
           f"risk=${risk_amount}, toWin=${to_win_amount}")
+    print(f"📤 ProcessTicket REQUEST (full payload): {json.dumps(process_payload)}")
 
     try:
         with lock:

@@ -486,6 +486,7 @@ def call_api_with_driver(driver, token, url, payload):
         if status in (401, 403):
             raise RuntimeError("AUTH_EXPIRED")
         if status == 500:
+            print(f"❌ SERVER_500 response body: {body[:2000]}")
             raise RuntimeError("SERVER_500")
         if status == 0:
             raise RuntimeError("AUTH_EXPIRED")
