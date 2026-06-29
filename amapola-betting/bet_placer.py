@@ -304,14 +304,17 @@ def place_bet(game, bet_to_place, attempt=1, max_attempts=3,
             "AmountEntered": "RiskAmt",
             "ArAmount": None,
             # Action (not listed pitchers): no pitcher requirement, so the bet
-            # stands regardless of who starts. GBS types these as booleans —
-            # the UI's AddToWager echoes "Pitcher1ReqFlag": false — so sending
-            # the string "N" here is what triggered the ProcessTicket SERVER_500.
-            # false = action; true = listed pitchers (voids on a pitching change).
-            "Pitcher1ReqFlag": False,
-            "Pitcher2ReqFlag": False,
-            "Pitcher1Name": "",
-            "Pitcher2Name": "",
+            # stands regardless of who starts. false = action; true = listed
+            # pitchers (voids on a pitching change). Two wire details GBS is
+            # strict about, both verified against the site's own ProcessTicket
+            # request:
+            #   - boolean false, NOT the string "N" (the string triggered the
+            #     ProcessTicket SERVER_500 — see commit 2a2fcfd).
+            #   - lowercase key "pitcher1ReqFlag"; GBS binds it case-sensitively,
+            #     so capital "Pitcher1ReqFlag" is ignored and silently falls back
+            #     to the server default. Keep it lowercase to match the UI.
+            "pitcher1ReqFlag": False,
+            "pitcher2ReqFlag": False,
         }],
     }
     if wgbs_value is not None:
