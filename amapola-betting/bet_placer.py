@@ -304,17 +304,18 @@ def place_bet(game, bet_to_place, attempt=1, max_attempts=3,
             "RoundRobinValue": 0,
             "AmountEntered": "RiskAmt",
             "ArAmount": None,
-            # ⚠️ TEMPORARY — DEMONSTRATION ONLY, REVERT AFTER CAPTURING THE 500.
-            # This is amapola's literal guidance: Pitcher1ReqFlag/Pitcher2ReqFlag
-            # as the string "N" with empty pitcher names. GBS binds these as
-            # booleans, so the string "N" throws a ProcessTicket SERVER_500 after
-            # AddToWager has already succeeded (see commit 2a2fcfd). Restored here
-            # only to reproduce the failure for amapola. Revert to boolean
-            # `pitcher1ReqFlag`/`pitcher2ReqFlag` = False afterwards.
-            "Pitcher1ReqFlag": "N",
-            "Pitcher2ReqFlag": "N",
-            "Pitcher1Name": "",
-            "Pitcher2Name": "",
+            # Action (not listed pitchers): no pitcher requirement, so the bet
+            # stands regardless of who starts. false = action; true = listed
+            # pitchers (voids on a pitching change). Two wire details GBS is
+            # strict about, both verified against the site's own ProcessTicket
+            # request:
+            #   - boolean false, NOT the string "N" (the string triggered the
+            #     ProcessTicket SERVER_500 — see commit 2a2fcfd).
+            #   - lowercase key "pitcher1ReqFlag"; GBS binds it case-sensitively,
+            #     so capital "Pitcher1ReqFlag" is ignored and silently falls back
+            #     to the server default. Keep it lowercase to match the UI.
+            "pitcher1ReqFlag": False,
+            "pitcher2ReqFlag": False,
         }],
     }
     if wgbs_value is not None:
