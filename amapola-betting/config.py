@@ -84,3 +84,31 @@ except Exception:
 HEALTH_CHECK_INTERVAL = 30   # seconds
 RAM_CHECK_INTERVAL = 1200    # 20 minutes
 RAM_CRITICAL = 85            # restart at this %
+
+# ── Write-gated session probe (Phase 1b, ported from bone) ──
+# In addition to the read-side GetSportOffering probe, the health check fires
+# a write-gated call so it can detect betamapola killing our JWT on the write
+# side ("Another user has taken over your session" / write-side SessionExpired)
+# — which never shows on the read endpoint, so today a bet is the first thing
+# to discover it and pays the relogin on its critical path.
+#
+# Default target: Betting.asmx/GetOpenPlays — betamapola's session-gated
+# "open plays" method (verified live: unauth returns SessionExpired=true, so it
+# requires the same write-side auth as ProcessTicket). NOTE: bone uses
+# GetOpenWagers, which does NOT exist on betamapola ("Unknown web method"), so
+# this URL intentionally differs from bone. Override via env if needed, or flip
+# BETTING_PROBE_ENABLED off without removing the code path.
+#
+# The probe ONLY triggers relogin when the response parses and matches a
+# takeover phrase / Code 5 / SessionExpired. Other failures (HTTP errors,
+# malformed bodies) are logged but ignored so a misconfigured probe URL can
+# never cause a relogin storm.
+BETTING_PROBE_ENABLED = os.environ.get("BETTING_PROBE_ENABLED", "true").lower() not in ("0", "false", "no")
+BETTING_PROBE_URL = os.environ.get(
+    "BETTING_PROBE_URL",
+    "https://betamapola.com/sports/Api/Betting.asmx/GetOpenPlays",
+)
+try:
+    BETTING_PROBE_PAYLOAD = json.loads(os.environ.get("BETTING_PROBE_PAYLOAD", "{}"))
+except Exception:
+    BETTING_PROBE_PAYLOAD = {}

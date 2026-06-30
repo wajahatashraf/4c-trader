@@ -22,6 +22,40 @@ from telegram import (
 
 
 # ═══════════════════════════════════════════════════════════════
+#  SESSION-TAKEOVER DETECTION  (Phase 1b, ported from bone)
+# ═══════════════════════════════════════════════════════════════
+
+# betamapola's wording when another login on the same account kicks our JWT.
+# Detected only on write-side endpoints (ProcessTicket / AddToWager) —
+# read-side GetSportOffering keeps returning normal data even after takeover.
+_TAKEOVER_PHRASES = (
+    "another user has taken over your session",
+    "another user has taken over",
+)
+
+
+def _is_takeover_error(msg) -> bool:
+    if not msg:
+        return False
+    low = str(msg).lower()
+    return any(p in low for p in _TAKEOVER_PHRASES)
+
+
+def _mark_session_dead_if_takeover(msg, where: str) -> bool:
+    """If `msg` matches a takeover phrase, flip session.session_dead so the
+    background health check forces an immediate relogin. Returns True iff
+    the flag was just set. Idempotent if already set."""
+    if not _is_takeover_error(msg):
+        return False
+    import session as _s
+    if not _s.session_dead:
+        _s.session_dead = True
+        _s.session_dead_reason = f"{where}: {str(msg)[:200]}"
+        print(f"☠️ Session marked DEAD (write-side takeover detected at {where})")
+    return True
+
+
+# ═══════════════════════════════════════════════════════════════
 #  CONTROL CODE + WAGER TYPE MAPPING
 # ═══════════════════════════════════════════════════════════════
 
@@ -251,6 +285,7 @@ def place_bet(game, bet_to_place, attempt=1, max_attempts=3,
             err_msg = add_d.get("Message", "AddToWager failed")
             session_expired = add_d.get("SessionExpired", False)
             print(f"❌ AddToWager not successful: {err_msg}")
+            _mark_session_dead_if_takeover(err_msg, where="AddToWager")
             # If auth expired, relogin and retry the whole flow
             if attempt < max_attempts and (session_expired or any(kw in err_msg.lower() for kw in ("session", "expired", "login"))):
                 return _relogin_and_retry(game, bet_to_place, sport_name, attempt, max_attempts,
@@ -362,6 +397,7 @@ def place_bet(game, bet_to_place, attempt=1, max_attempts=3,
             error_msg = pd.get("Message", "ProcessTicket failed")
             pt_session_expired = pd.get("SessionExpired", False)
             print(f"❌ ProcessTicket not successful: {error_msg}")
+            _mark_session_dead_if_takeover(error_msg, where="ProcessTicket")
 
             # Session expired — relogin and retry immediately
             if attempt < max_attempts and pt_session_expired:

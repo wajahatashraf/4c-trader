@@ -34,8 +34,10 @@ already_processed_txids = []
 # read-side GetSportOffering probe can't detect (e.g. betamapola returning a
 # takeover / SessionExpired on a write endpoint). The background health check
 # (monitors.session_health_check_loop) consults this flag to force an immediate
-# relogin. Reset to False in _safe_relogin's finally. Inert until the monitors
-# takeover probe (Phase 1b) is ported.
+# relogin. Reset to False in _safe_relogin's finally. Now live (Phase 1b ported):
+# bet_placer._mark_session_dead_if_takeover sets it, and the health loop also
+# runs a write-gated probe (Betting.asmx/GetOpenWagers) to catch takeovers
+# before a bet does.
 session_dead = False
 session_dead_reason = ""
 
