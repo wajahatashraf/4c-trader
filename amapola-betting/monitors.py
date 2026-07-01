@@ -10,7 +10,7 @@ import time
 
 import psutil
 
-from browser import timed_call_api, token_seconds_remaining
+from browser import timed_call_api, token_seconds_remaining, probe_token_rotation
 from config import (
     HEALTH_CHECK_INTERVAL,
     RAM_CHECK_INTERVAL,
@@ -19,6 +19,7 @@ from config import (
     BETTING_PROBE_ENABLED,
     BETTING_PROBE_URL,
     BETTING_PROBE_PAYLOAD,
+    TOKEN_ROTATION_PROBE_ENABLED,
 )
 from session import lock, _safe_relogin, kill_zombie_chromes
 from telegram import send_telegram_message
@@ -182,6 +183,13 @@ def session_health_check_loop():
                                     print(f"⚠️ Write-gated probe error (ignored): {probe_err_s}")
                             except Exception as probe_err:
                                 print(f"⚠️ Write-gated probe exception (ignored): {probe_err}")
+
+                        # ── Token-rotation diagnostic (read-only, never raises) ──
+                        # Does betamapola hand back a fresher token than we pin?
+                        if TOKEN_ROTATION_PROBE_ENABLED:
+                            probe_token_rotation(
+                                session.driver, session.current_token, BETTING_PROBE_URL
+                            )
 
                     except RuntimeError as e:
                         err = str(e)

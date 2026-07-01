@@ -115,3 +115,11 @@ try:
     BETTING_PROBE_PAYLOAD = json.loads(os.environ.get("BETTING_PROBE_PAYLOAD", "{}"))
 except Exception:
     BETTING_PROBE_PAYLOAD = {}
+
+# ── Token-rotation diagnostic (read-only) ──
+# Each health cycle, re-call the session-gated probe endpoint and inspect the
+# RESPONSE (headers/body/cookie) for a JWT newer than the one we pin. Confirms
+# (or rules out) the hypothesis that betamapola rotates the token during normal
+# use while we keep the stale login token → early SessionExpired. Pure logging,
+# no behavior change; flip off via env once we have an answer.
+TOKEN_ROTATION_PROBE_ENABLED = os.environ.get("TOKEN_ROTATION_PROBE_ENABLED", "true").lower() not in ("0", "false", "no")

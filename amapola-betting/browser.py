@@ -74,6 +74,90 @@ def log_token_claims(token, where=""):
         print(f"🔑 [token-probe]{tag} decode failed: {exc}", flush=True)
 
 
+def probe_token_rotation(driver, current_token, url):
+    """READ-ONLY diagnostic (never mutates state, never raises).
+
+    Tests the one hypothesis left for early `SessionExpired`-with-valid-JWT (no
+    concurrent login): that betamapola rotates the session token during normal
+    use and we keep pinning the stale login token. Calls `url` (a session-gated
+    endpoint, e.g. GetOpenPlays) with the current Bearer token and inspects the
+    RESPONSE — all headers (same-origin, so fully readable), the body, and
+    document.cookie — for a JWT that differs from `current_token` with a NEWER
+    `exp`. If one appears, the book is handing us a fresh token we're discarding,
+    and adopting it would prevent the early expiry. Emits `🔁 [token-rotation]`.
+    """
+    try:
+        script = """
+            const token = arguments[0];
+            const url = arguments[1];
+            return fetch(url, {
+                method: "POST",
+                credentials: "include",
+                headers: {
+                    "Accept": "application/json, text/plain, */*",
+                    "Content-Type": "application/json",
+                    "Authorization": "Bearer " + token
+                },
+                body: "{}"
+            })
+            .then(res => res.text().then(body => JSON.stringify({
+                status: res.status,
+                headers: Array.from(res.headers.entries()),
+                body: body,
+                cookie: (typeof document !== "undefined" ? (document.cookie || "") : "")
+            })))
+            .catch(err => JSON.stringify({error: err.toString()}));
+        """
+        raw = driver.execute_script(script, current_token, url)
+        result = json.loads(raw)
+        if result.get("error"):
+            print(f"🔁 [token-rotation] probe fetch error (ignored): "
+                  f"{str(result['error'])[:120]}", flush=True)
+            return
+
+        cur_claims = decode_jwt_claims(current_token) or {}
+        cur_exp = cur_claims.get("exp")
+
+        # Candidate JWTs from response headers, then body + cookie.
+        candidates = []  # (where, token)
+        for pair in (result.get("headers") or []):
+            try:
+                k, v = pair
+            except Exception:
+                continue
+            if isinstance(v, str) and "eyJ" in v:
+                candidates.append((f"resp-header:{k}", v.split("Bearer ")[-1].strip()))
+        blob = f"{result.get('body') or ''} {result.get('cookie') or ''}"
+        for m in re.findall(r"eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+", blob):
+            candidates.append(("resp-body/cookie", m))
+
+        if not candidates:
+            print(f"🔁 [token-rotation] status={result.get('status')} — no JWT in "
+                  f"response headers/body/cookie (no rotation surfaced)", flush=True)
+            return
+
+        rotation_found = False
+        for where, tok in candidates:
+            claims = decode_jwt_claims(tok)
+            if not claims:
+                continue
+            exp = claims.get("exp")
+            same = (tok == current_token)
+            newer = (isinstance(exp, (int, float)) and isinstance(cur_exp, (int, float))
+                     and exp > cur_exp)
+            if newer and not same:
+                rotation_found = True
+            print(f"🔁 [token-rotation] {where} exp={exp} cur_exp={cur_exp} "
+                  f"same_as_pinned={same} newer_than_pinned={newer}", flush=True)
+
+        if rotation_found:
+            print("🔁 [token-rotation] ⚠️ ROTATION CONFIRMED — betamapola returned a token "
+                  "NEWER than the one we pin; we are discarding a rotated session token. "
+                  "Adopting it would prevent the early SessionExpired.", flush=True)
+    except Exception as e:
+        print(f"🔁 [token-rotation] probe crashed (ignored): {e}", flush=True)
+
+
 # ═══════════════════════════════════════════════════════════════
 #  CHROME VERSION DETECTION
 # ═══════════════════════════════════════════════════════════════
