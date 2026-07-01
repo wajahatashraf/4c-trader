@@ -765,15 +765,16 @@ def _relogin_and_retry(game, bet_to_place, sport_name, attempt, max_attempts,
                     attempt=attempt, max_attempts=max_attempts,
                     elapsed_so_far_s=round(time.time() - start_time, 3) if start_time else None)
     relogin()
-    time.sleep(1.5)
-    refreshed, mismatch = _refresh_and_match(game, bet_to_place, is_aggregator_bet)
-    if refreshed:
-        return place_bet(refreshed, bet_to_place, attempt + 1, max_attempts,
-                         start_time, is_aggregator_bet, retries_attempted=retries_attempted)
-    error_msg = _build_mismatch_error(mismatch)
-    return _fail(game, bet_to_place, error_msg,
-                 start_time=start_time, is_aggregator_bet=is_aggregator_bet,
-                 retries_attempted=retries_attempted)
+    # Was time.sleep(1.5). relogin() already blocks until the fresh JWT is
+    # extracted, so this is only settle padding — keep it short on the bet path.
+    time.sleep(0.5)
+    # A relogin fires on an auth/session failure, not a line move, so the offering
+    # hasn't changed: reuse the already-matched game and skip the ~0.5s offering
+    # re-fetch + re-match. If the line DID move during the relogin, ProcessTicket
+    # returns "line changed" and the standard refresh path re-validates next attempt.
+    print("⚡ Reusing already-matched game after relogin (skipping offering re-fetch)")
+    return place_bet(game, bet_to_place, attempt + 1, max_attempts,
+                     start_time, is_aggregator_bet, retries_attempted=retries_attempted)
 
 
 def _retry_without_relogin(game, bet_to_place, sport_name, attempt, max_attempts,

@@ -81,7 +81,10 @@ except Exception:
     pass
 
 # ── Background monitor settings ──
-HEALTH_CHECK_INTERVAL = 30   # seconds
+# Tighter interval = faster detection of an externally-kicked session (the
+# write-gated probe runs each cycle), which shrinks the window in which a bet is
+# the first to discover a dead session and eats the reactive relogin. Env-tunable.
+HEALTH_CHECK_INTERVAL = int(os.getenv("HEALTH_CHECK_INTERVAL_S", "15"))   # seconds (was 30)
 RAM_CHECK_INTERVAL = 1200    # 20 minutes
 RAM_CRITICAL = 85            # restart at this %
 
