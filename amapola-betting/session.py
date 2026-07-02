@@ -126,7 +126,7 @@ def _driver_is_alive(d) -> bool:
 def soft_relogin():
     """Re-login WITHOUT spawning a new Chrome process.
 
-    Cost: ~2-3s (page nav + form fill + JWT extract), vs. ~10s for a full
+    Cost: ~1.5-2.5s (page nav + form fill + JWT poll), vs. ~10s for a full
     create_new_driver() (which adds Chrome quit + zombie pkill + Chrome respawn
     + initial nav). Used by _safe_relogin as the happy-path recovery; the full
     path stays as a fallback when the driver is dead or the login form isn't
@@ -155,8 +155,9 @@ def soft_relogin():
             pass
 
         driver.get(LOGIN_URL)
-        time.sleep(0.5)
 
+        # No fixed sleep here — the WebDriverWait below already polls for the
+        # login form to render.
         wait = WebDriverWait(driver, 20)
         username_input = wait.until(
             EC.visibility_of_element_located((By.ID, "account"))
@@ -168,13 +169,43 @@ def soft_relogin():
         password_input.clear()
         password_input.send_keys(PASSWORD)
 
+        # Tokens that predate this login attempt. Polling starts immediately
+        # after the click, and extract_jwt's cookie fallback can surface the
+        # OLD session's JWT before the fresh login response lands — anything
+        # in this set is rejected below.
+        stale_tokens = {current_token} if current_token else set()
+        try:
+            for c in driver.get_cookies():
+                v = str(c.get("value", ""))
+                if "eyJ" in v:
+                    stale_tokens.add(v)
+        except Exception:
+            pass
+
+        # Second drain right before submit so the poll only ever sees
+        # post-click traffic (page-load requests could carry the old token).
+        try:
+            driver.get_log("performance")
+        except Exception:
+            pass
+
         submit_btn = driver.find_element(By.ID, "LogInAccount")
         driver.execute_script("arguments[0].click();", submit_btn)
-        time.sleep(1.5)
 
-        token = extract_jwt_from_network_logs(driver)
+        # Poll for the fresh JWT instead of a fixed 1.5s sleep — the login
+        # response usually lands well under a second after the click, and the
+        # longer deadline also rides out a slow response that the old fixed
+        # sleep would have missed (forcing a ~10s full driver rebuild).
+        token = None
+        deadline = time.time() + 6
+        while time.time() < deadline:
+            candidate = extract_jwt_from_network_logs(driver)
+            if candidate and candidate not in stale_tokens:
+                token = candidate
+                break
+            time.sleep(0.15)
         if not token:
-            raise RuntimeError("soft_relogin: JWT not found in performance logs after re-submit")
+            raise RuntimeError("soft_relogin: fresh JWT not seen within 6s of submit")
 
         current_token = token
         dur = time.time() - t0

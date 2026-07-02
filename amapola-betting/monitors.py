@@ -25,9 +25,12 @@ from session import lock, _safe_relogin, kill_zombie_chromes
 from telegram import send_telegram_message
 
 # Refresh the book's JWT this many seconds BEFORE its `exp`, so a bet never
-# discovers a dead session mid-flight. The token lasts ~2h; this fires the
-# proactive soft relogin in the last couple of minutes of its life.
-TOKEN_REFRESH_BUFFER_S = 120
+# discovers a dead session mid-flight. The token lasts ~2h, but betamapola
+# kills the session server-side AHEAD of the JWT's own exp claim — observed
+# 2026-07-01 (ticket 135788305): SessionExpired returned with ~138s still on
+# the token, so the old 120s buffer could never fire first. Keep this well
+# above the observed early-kick margin.
+TOKEN_REFRESH_BUFFER_S = int(os.getenv("TOKEN_REFRESH_BUFFER_S", "300"))
 
 
 # betamapola returns this when the JWT was kicked by another login. Only shows
