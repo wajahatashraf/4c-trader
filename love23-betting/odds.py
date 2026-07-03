@@ -121,7 +121,9 @@ def extract_max_wager(error_msg):
         return None
     match = re.search(r'(?:Wager Limit|Max Wager).*?(\d[\d,]*(?:\.\d+)?)\s*USD', error_msg, re.IGNORECASE)
     if not match:
-        match = re.search(r'limit\s+(?:is\s+)?(\d[\d,]*(?:\.\d+)?)', error_msg, re.IGNORECASE)
+        # Also covers "Limit For This Game is 7500 USD" — allow words between
+        # "limit" and the number.
+        match = re.search(r'\blimit\b\D{0,40}?(\d[\d,]*(?:\.\d+)?)', error_msg, re.IGNORECASE)
     if match:
         return float(match.group(1).replace(",", ""))
     return None

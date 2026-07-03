@@ -5,6 +5,7 @@
 # ─────────────────────────────────────────────────────────────
 
 import json
+import threading
 import time
 
 import report_log
@@ -114,6 +115,57 @@ def build_send_payload(game, bet_to_place, actual_handicap, actual_odds, bet_typ
             "BidBase": 0,
         }],
     }
+
+
+# ═══════════════════════════════════════════════════════════════
+#  PLACED-RISK LEDGER  (per game market, this process only)
+# ═══════════════════════════════════════════════════════════════
+
+# The book caps cumulative action per game market ("Amount In Total Exceeded.
+# Limit For This Game is 7500 USD."). Compile reports only the gross cap, never
+# the remaining headroom, so the only way to size a limit retry is to remember
+# our own fills. In-memory: after a container restart the ledger is empty and a
+# cumulative-limit rejection falls back to no retry (previous behavior).
+_placed_risk_lock = threading.Lock()
+_placed_risk = {}  # (match_id, bet_type) -> {"risk": float, "ts": float}
+_PLACED_RISK_TTL_S = 24 * 3600
+
+# Don't bother re-sending when the remaining headroom is dust.
+MIN_LIMIT_RETRY_AMOUNT = 1.0
+
+
+def _record_placed_risk(match_id, bet_type, risk):
+    try:
+        risk = float(risk)
+    except (TypeError, ValueError):
+        return
+    if not match_id or risk <= 0:
+        return
+    now = time.time()
+    key = (str(match_id), str(bet_type or "").lower())
+    with _placed_risk_lock:
+        for k in [k for k, v in _placed_risk.items() if now - v["ts"] > _PLACED_RISK_TTL_S]:
+            del _placed_risk[k]
+        entry = _placed_risk.setdefault(key, {"risk": 0.0, "ts": now})
+        entry["risk"] += risk
+        entry["ts"] = now
+
+
+def _get_placed_risk(match_id, bet_type):
+    key = (str(match_id), str(bet_type or "").lower())
+    with _placed_risk_lock:
+        entry = _placed_risk.get(key)
+        return entry["risk"] if entry else 0.0
+
+
+def _is_cumulative_limit_error(error_msg):
+    """Cumulative game-market cap ("Amount In Total Exceeded. Limit For This
+    Game is 7500 USD.") vs a plain single-wager max. For these, the extracted
+    limit counts everything already placed on the market, not just this wager."""
+    if not error_msg:
+        return False
+    msg = str(error_msg).lower()
+    return "exceeded" in msg and ("amount in" in msg or "for this game" in msg)
 
 
 # ═══════════════════════════════════════════════════════════════
@@ -270,15 +322,24 @@ def place_bet(game, bet_to_place, attempt=1, max_attempts=3,
         # ── Max wager limit retry ──
         if send_error and not ticket_id:
             max_wager = extract_max_wager(send_error)
-            if max_wager and max_wager > 0 and float(bet_to_place.get("amount", 0)) > max_wager:
-                result = _handle_max_wager_retry(
-                    game, bet_to_place, max_wager, send_path, actual_handicap,
-                    actual_odds, bet_type, team, expected_vs_actual, compile_response,
-                    start_time, is_aggregator_bet, attempt, session,
-                    retries_attempted=retries_attempted,
-                )
-                if result is not None:
-                    return result
+            if max_wager and max_wager > 0:
+                # For a cumulative game-market cap, the max we can still get
+                # down is the limit minus what we already have on this market.
+                already_placed = 0.0
+                retry_amount = max_wager
+                if _is_cumulative_limit_error(send_error):
+                    already_placed = _get_placed_risk(game.get("id"), bet_type)
+                    retry_amount = round(max_wager - already_placed, 2)
+                if MIN_LIMIT_RETRY_AMOUNT <= retry_amount < float(bet_to_place.get("amount", 0)):
+                    result = _handle_max_wager_retry(
+                        game, bet_to_place, retry_amount, send_path, actual_handicap,
+                        actual_odds, bet_type, team, expected_vs_actual, compile_response,
+                        start_time, is_aggregator_bet, attempt, session,
+                        retries_attempted=retries_attempted,
+                        stated_limit=max_wager, already_placed=already_placed,
+                    )
+                    if result is not None:
+                        return result
 
             # ── Line changed retry ──
             # Sportsbook rejects because odds/line moved between compile and send.
@@ -345,6 +406,10 @@ def place_bet(game, bet_to_place, attempt=1, max_attempts=3,
         send_response["_readback"] = readback_data
 
         # ── SUCCESS ──
+        rb_wagers = (readback_data or {}).get("wagers") or []
+        placed_risk = rb_wagers[0].get("risk") if rb_wagers else None
+        _record_placed_risk(game.get("id"), bet_type,
+                            placed_risk if placed_risk is not None else bet_to_place.get("amount"))
         print(f"✅ Bet placed and confirmed! Ticket: {ticket_id}")
         result = {
             "success": True,
@@ -474,23 +539,31 @@ def _do_readback(ticket_id, session):
     return readback_data
 
 
-def _handle_max_wager_retry(game, bet_to_place, max_wager, send_path,
+def _handle_max_wager_retry(game, bet_to_place, retry_amount, send_path,
                             actual_handicap, actual_odds, bet_type, team,
                             expected_vs_actual, compile_response,
                             start_time, is_aggregator_bet, attempt, session,
-                            retries_attempted=None):
+                            retries_attempted=None, stated_limit=None,
+                            already_placed=0):
     """
-    Retry the send with reduced amount when max wager limit is hit.
+    Retry the send with reduced amount when a wager limit is hit. For a
+    cumulative game-market cap, retry_amount is the remaining headroom
+    (stated_limit − already_placed) rather than the stated limit itself.
     Returns result dict on success, None if retry also failed.
     """
+    if stated_limit is None:
+        stated_limit = retry_amount
     original_amount = bet_to_place.get("amount", 0)
-    print(f"⚠️ Max wager limit hit: ${original_amount} > ${max_wager}. Retrying with ${max_wager}...")
+    print(f"⚠️ Wager limit hit: ${original_amount} requested, limit ${stated_limit}"
+          f"{f', already placed ${already_placed}' if already_placed else ''}."
+          f" Retrying with ${retry_amount}...")
     report_log.emit("slow_step", kind="max_wager_limit_retry",
-                    trigger=f"Max wager limit: ${max_wager}", requested=original_amount,
-                    limit=max_wager,
+                    trigger=f"Max wager limit: ${stated_limit}", requested=original_amount,
+                    limit=stated_limit, already_placed=already_placed,
+                    retry_amount=retry_amount,
                     elapsed_so_far_s=round(time.time() - start_time, 3) if start_time else None)
 
-    retry_bet = dict(bet_to_place, amount=max_wager)
+    retry_bet = dict(bet_to_place, amount=retry_amount)
     retry_send_payload = build_send_payload(game, retry_bet, actual_handicap, actual_odds, bet_type, team)
 
     retry_start = time.time()
@@ -519,6 +592,11 @@ def _handle_max_wager_retry(game, bet_to_place, max_wager, send_path,
     # Readback for retry
     readback = _do_readback(retry_ticket, session)
     retry_response["_readback"] = readback
+
+    rb_wagers_led = (readback or {}).get("wagers") or []
+    retry_risk = rb_wagers_led[0].get("risk") if rb_wagers_led else None
+    _record_placed_risk(game.get("id"), bet_type,
+                        retry_risk if retry_risk is not None else retry_amount)
 
     # Send notification
     visitor, home = get_team_names(game)
@@ -549,7 +627,11 @@ def _handle_max_wager_retry(game, bet_to_place, max_wager, send_path,
             f"New Hcap: {expected_vs_actual.get('actual_handicap')} | "
             f"New Odds: {_fmt_odds(expected_vs_actual.get('actual_odds'))}\n"
         )
-    msg += f"max wager limit is {int(max_wager)} place the bet with {int(max_wager)}\n"
+    if already_placed:
+        msg += (f"game limit is {int(stated_limit)}, already placed ${already_placed} — "
+                f"placed the bet with ${retry_amount}\n")
+    else:
+        msg += f"max wager limit is {int(retry_amount)} place the bet with {int(retry_amount)}\n"
     msg += f"🎫 Ticket: {retry_ticket}\n"
 
     rb_wagers = readback.get("wagers", [])
@@ -565,7 +647,7 @@ def _handle_max_wager_retry(game, bet_to_place, max_wager, send_path,
     # action got missed. If the shortfall (intended − placed) tops $1,000, flag
     # it in the dedicated missed/failed-bet chat so the desk sees the gap.
     try:
-        shortfall = float(original_amount) - float(max_wager)
+        shortfall = float(original_amount) - float(retry_amount)
     except (TypeError, ValueError):
         shortfall = 0
     if shortfall > 1000:
@@ -573,7 +655,7 @@ def _handle_max_wager_retry(game, bet_to_place, max_wager, send_path,
     else:
         send_telegram_message(msg)
 
-    print(f"✅ Max wager retry succeeded! Ticket: {retry_ticket} (amount: ${max_wager})")
+    print(f"✅ Max wager retry succeeded! Ticket: {retry_ticket} (amount: ${retry_amount})")
     return {
         "success": True,
         "attempts": attempt,
@@ -585,5 +667,5 @@ def _handle_max_wager_retry(game, bet_to_place, max_wager, send_path,
         "save_response": retry_response,
         "max_wager_retry": True,
         "original_amount": original_amount,
-        "retried_amount": max_wager,
+        "retried_amount": retry_amount,
     }
