@@ -418,7 +418,7 @@ def api_debug_offering():
         try:
             parsed = _json.loads(raw)
             game_lines = (
-                parsed.get("d", {}).get("Data", {}).get("GameLines", []) or []
+                ((parsed.get("d", {}) or {}).get("Data") or {}).get("GameLines", []) or []
             )
             seen_subtypes = set()
             for g in game_lines:

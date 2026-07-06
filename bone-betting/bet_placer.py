@@ -463,7 +463,7 @@ def place_bet(game, bet_to_place, attempt=1, max_attempts=3,
                          expected_vs_actual, start_time, is_aggregator_bet,
                          response=process_response, retries_attempted=retries_attempted)
 
-        process_data = pd.get("Data", {})
+        process_data = pd.get("Data") or {}
         ticket_number = process_data.get("TicketNumber")
 
         if not ticket_number:

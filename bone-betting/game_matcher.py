@@ -26,7 +26,7 @@ def parse_offering_response(resp_text):
     """
     data = json.loads(resp_text)
     d = data.get("d", {}) or {}
-    game_lines = d.get("Data", {}).get("GameLines", []) or []
+    game_lines = (d.get("Data") or {}).get("GameLines", []) or []
 
     if not game_lines:
         print("   ⚠️ No GameLines found in response")
@@ -328,9 +328,14 @@ def match_game_with_retry(payload, max_retries=3):
             if looked_up is not None:
                 last_game = looked_up
 
+            # Fast-fail only when the board had games and ours wasn't among
+            # them — an empty board is more likely a transient fetch glitch
+            # than proof the game doesn't exist.
             if mismatches and any("not found" in str(m.get("error", "")).lower() for m in mismatches):
-                print("❌ Game doesn't exist - returning immediately (no retries)")
-                return None, last_mismatch, attempt
+                if live_games:
+                    print("❌ Game doesn't exist - returning immediately (no retries)")
+                    return None, last_mismatch, attempt
+                print("⚠️ Board came back empty — treating as transient")
 
             is_aggregator_bet = payload.get("is_aggregator_bet", False)
             if mismatches and last_game and not is_aggregator_bet:
@@ -344,7 +349,8 @@ def match_game_with_retry(payload, max_retries=3):
                     return last_game, None, attempt
 
             if attempt < max_retries:
-                print(f"⚠️ Odds mismatch → refetching (attempt {attempt + 1}/{max_retries})...")
+                reason = "Empty board" if not live_games else "Odds mismatch"
+                print(f"⚠️ {reason} → refetching (attempt {attempt + 1}/{max_retries})...")
                 time.sleep(0.5)
 
         except RuntimeError as e:

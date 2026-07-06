@@ -129,7 +129,7 @@ def session_health_check_loop():
                         )
                         data = json.loads(resp)
                         d = data.get("d", {})
-                        if d.get("IsSuccess") or d.get("Data", {}).get("GameLines") is not None:
+                        if d.get("IsSuccess") or (d.get("Data") or {}).get("GameLines") is not None:
                             last_health_check_time = time.time()
                             last_health_check_status = "OK"
                             consecutive_failures = 0
