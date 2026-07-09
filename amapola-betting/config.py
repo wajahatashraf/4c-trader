@@ -116,6 +116,15 @@ try:
 except Exception:
     BETTING_PROBE_PAYLOAD = {}
 
+# ── Pending-wagers tracker (reports.asmx) ──
+# GetPendingWagers is the account's actual pending-bet list. Betting.asmx/
+# GetOpenPlays is NOT — DGS "open plays" are open parlay/teaser slots, which
+# is why it returned [] while pending wagers existed (verified live
+# 2026-07-09 via /api/debug-betting-call). customerId comes from the payload,
+# so this also works on books whose JWT carries a null account claim.
+PENDING_WAGERS_URL = "https://betamapola.com/sports/Api/reports.asmx/GetPendingWagers"
+PENDING_WAGERS_PAYLOAD = {"customerId": USERNAME, "rollingIfBetMode": False}
+
 # ── Token-rotation diagnostic (read-only) ──
 # Each health cycle, re-call the session-gated probe endpoint and inspect the
 # RESPONSE (headers/body/cookie) for a JWT newer than the one we pin. Confirms

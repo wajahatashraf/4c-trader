@@ -21,6 +21,8 @@ from config import (
     BETTING_PROBE_ENABLED,
     BETTING_PROBE_URL,
     BETTING_PROBE_PAYLOAD,
+    PENDING_WAGERS_URL,
+    PENDING_WAGERS_PAYLOAD,
 )
 from session import lock, _safe_relogin, kill_zombie_chromes
 from telegram import send_telegram_message
@@ -48,32 +50,26 @@ def _looks_like_takeover(msg) -> bool:
 
 
 # ═══════════════════════════════════════════════════════════════
-#  OPEN-PLAYS TRACKER
+#  PENDING-WAGERS TRACKER
 # ═══════════════════════════════════════════════════════════════
-# The write-gated probe response IS the account's pending-wager list, so log
-# what each probe sees, and when a row appears that wasn't there on the
-# previous cycle, log the full row + emit a queryable report_log event
-# ("open_play_new"). This surfaces phantom fills: wagers the book holds that
-# never produced a bet_placed (e.g. "Wager already processed" retries).
+# Each health cycle, fetch the account's pending-wager list
+# (reports.asmx/GetPendingWagers) and log a compact summary; any row not seen
+# on the previous cycle is logged in full + emitted as a queryable report_log
+# event ("pending_wager_new"). This surfaces phantom fills: wagers the book
+# holds that never produced a bet_placed (e.g. "Wager already processed"
+# retries). Note Betting.asmx/GetOpenPlays is NOT this list — DGS "open
+# plays" are open parlay/teaser slots.
 
-_open_plays_seen = None  # None until the first parsed response (baseline)
-_open_plays_schema_dumped = False  # one-time raw Data dump to pin the schema
-
-_OPEN_PLAY_ID_FIELDS = (
-    "TicketNumber", "TicketNum", "IdTicket",
-    "WagerNumber", "WagerNum", "IdWager", "WagerId",
-)
-
-_OPEN_PLAY_LIST_KEYS = ("OpenPlays", "Plays", "OpenWagers", "Wagers", "Items", "List")
+_pending_wagers_seen = None  # None until the first parsed response (baseline)
+_pending_wagers_schema_dumped = False  # one-time raw Data dump to pin the schema
 
 
-def _open_play_key(row):
-    """Stable identity for one pending-wager row. Prefer explicit ticket/wager
-    ids; fall back to a content hash so an unknown schema still dedupes."""
-    for f in _OPEN_PLAY_ID_FIELDS:
-        v = row.get(f)
-        if v not in (None, 0, "", "0"):
-            return f"{f}={v}"
+def _pending_wager_key(row):
+    """Stable identity for one pending-wager row: ticket/wager/item when
+    present, else a content hash so an unknown schema still dedupes."""
+    t = row.get("TicketNumber")
+    if t not in (None, 0, "", "0"):
+        return f"ticket={t}/w={row.get('WagerNumber', 0)}/i={row.get('itemNumber', 0)}"
     try:
         blob = json.dumps(row, sort_keys=True, default=str)
     except Exception:
@@ -81,17 +77,12 @@ def _open_play_key(row):
     return "sha1=" + hashlib.sha1(blob.encode()).hexdigest()[:16]
 
 
-def _extract_open_play_rows(data):
-    """Best-effort: pull the wager rows out of the probe's Data field. The
-    schema isn't pinned down (a bare list, or a dict wrapping one or more
-    lists), so accept the common shapes and return [] for anything else."""
+def _extract_wager_rows(data):
+    """GetPendingWagers returns Data as a bare list of row dicts (verified
+    live 2026-07-09); stay tolerant of a dict wrapping one or more lists."""
     if isinstance(data, list):
         return [r for r in data if isinstance(r, dict)]
     if isinstance(data, dict):
-        for k in _OPEN_PLAY_LIST_KEYS:
-            v = data.get(k)
-            if isinstance(v, list):
-                return [r for r in v if isinstance(r, dict)]
         rows = []
         for v in data.values():
             if isinstance(v, list):
@@ -100,37 +91,42 @@ def _extract_open_play_rows(data):
     return []
 
 
-def _track_open_plays(probe_d):
-    """Log the probe's pending-wager view; log + emit any row not seen on the
-    previous cycle. Never raises — must not break the health loop."""
-    global _open_plays_seen, _open_plays_schema_dumped
+def _track_pending_wagers(driver, token):
+    """Fetch + diff the pending-wager list. Never raises — must not break the
+    health loop."""
+    global _pending_wagers_seen, _pending_wagers_schema_dumped
     try:
-        data = probe_d.get("Data")
+        _, raw, dur = timed_call_api(driver, token, PENDING_WAGERS_URL,
+                                     PENDING_WAGERS_PAYLOAD)
+        d = json.loads(raw).get("d", {}) if raw else {}
+        data = d.get("Data")
         if data is None:
-            # Null Data is either "no list here" or a transient hiccup — don't
-            # reset the seen-set on it, or every row would re-log as new on
-            # the next good cycle.
-            print("📖 Open plays: Data null (nothing to diff)")
+            # Null Data is a hiccup/unexpected shape — don't reset the seen-
+            # set on it, or every row would re-log as new on the next cycle.
+            print(f"📖 Pending wagers: Data null (Code={d.get('Code')} "
+                  f"Msg={str(d.get('Message'))[:80]})")
             return
-        if not _open_plays_schema_dumped:
-            _open_plays_schema_dumped = True
-            print("📖 Open-plays raw Data (one-time schema dump): "
+        if not _pending_wagers_schema_dumped:
+            _pending_wagers_schema_dumped = True
+            print("📖 Pending-wagers raw Data (one-time schema dump): "
                   f"{json.dumps(data, default=str)[:2000]}")
-        keyed = [(_open_play_key(r), r) for r in _extract_open_play_rows(data)]
-        print(f"📖 Open plays: {len(keyed)} pending [{', '.join(k for k, _ in keyed)}]")
-        if _open_plays_seen is None:
+        keyed = [(_pending_wager_key(r), r) for r in _extract_wager_rows(data)]
+        print(f"📖 Pending wagers ({dur:.2f}s): {len(keyed)} "
+              f"[{', '.join(k for k, _ in keyed)}]")
+        if _pending_wagers_seen is None:
             for k, r in keyed:
-                print(f"📖 Open-plays baseline {k}: {json.dumps(r, default=str)}")
-            _open_plays_seen = {k for k, _ in keyed}
+                print(f"📖 Pending-wagers baseline {k}: "
+                      f"{json.dumps(r, default=str)[:1500]}")
+            _pending_wagers_seen = {k for k, _ in keyed}
             return
         for k, r in keyed:
-            if k not in _open_plays_seen:
-                print(f"🆕 New open play {k}: {json.dumps(r, default=str)}")
-                report_log.emit("open_play_new", play_key=k, play=r,
-                                open_plays_count=len(keyed))
-        _open_plays_seen = {k for k, _ in keyed}
+            if k not in _pending_wagers_seen:
+                print(f"🆕 New pending wager {k}: {json.dumps(r, default=str)[:1500]}")
+                report_log.emit("pending_wager_new", wager_key=k, wager=r,
+                                pending_count=len(keyed))
+        _pending_wagers_seen = {k for k, _ in keyed}
     except Exception as exc:
-        print(f"⚠️ Open-plays tracker error (ignored): {exc}")
+        print(f"⚠️ Pending-wagers tracker error (ignored): {exc}")
 
 
 # ═══════════════════════════════════════════════════════════════
@@ -264,7 +260,6 @@ def session_health_check_loop():
                                     print(
                                         f"✅ Write-gated probe OK ({probe_dur:.2f}s)"
                                     )
-                                    _track_open_plays(probe_d)
                             except RuntimeError as probe_err:
                                 probe_err_s = str(probe_err)
                                 if "AUTH_EXPIRED" in probe_err_s:
@@ -282,6 +277,9 @@ def session_health_check_loop():
                                     f"⚠️ Write-gated probe exception "
                                     f"(ignored): {probe_err}"
                                 )
+
+                        # ── Pending-wagers tracker (read-only, never raises) ──
+                        _track_pending_wagers(session.driver, session.current_token)
 
                     except RuntimeError as e:
                         err = str(e)

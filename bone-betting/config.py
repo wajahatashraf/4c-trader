@@ -148,3 +148,11 @@ try:
     BETTING_PROBE_PAYLOAD = json.loads(os.environ.get("BETTING_PROBE_PAYLOAD", "{}"))
 except Exception:
     BETTING_PROBE_PAYLOAD = {}
+
+# ── Pending-wagers tracker (reports.asmx) ──
+# GetPendingWagers is the account's actual pending-bet list; it takes
+# customerId in the payload, so it works even though bone's JWT carries a
+# null account claim (which is why Betting.asmx/GetOpenWagers 500s here —
+# verified live 2026-07-09 via /api/debug-betting-call).
+PENDING_WAGERS_URL = "https://bone.ag/sports/Api/reports.asmx/GetPendingWagers"
+PENDING_WAGERS_PAYLOAD = {"customerId": USERNAME, "rollingIfBetMode": False}
