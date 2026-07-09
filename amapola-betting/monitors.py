@@ -61,6 +61,7 @@ def _looks_like_takeover(msg) -> bool:
 # never produced a bet_placed (e.g. "Wager already processed" retries).
 
 _open_plays_seen = None  # None until the first parsed response (baseline)
+_open_plays_schema_dumped = False  # one-time raw Data dump to pin the schema
 
 _OPEN_PLAY_ID_FIELDS = (
     "TicketNumber", "TicketNum", "IdTicket",
@@ -106,7 +107,7 @@ def _extract_open_play_rows(data):
 def _track_open_plays(probe_d):
     """Log the probe's pending-wager view; log + emit any row not seen on the
     previous cycle. Never raises — must not break the health loop."""
-    global _open_plays_seen
+    global _open_plays_seen, _open_plays_schema_dumped
     try:
         data = probe_d.get("Data")
         if data is None:
@@ -115,6 +116,10 @@ def _track_open_plays(probe_d):
             # the next good cycle.
             print("📖 Open plays: Data null (nothing to diff)")
             return
+        if not _open_plays_schema_dumped:
+            _open_plays_schema_dumped = True
+            print("📖 Open-plays raw Data (one-time schema dump): "
+                  f"{json.dumps(data, default=str)[:2000]}")
         keyed = [(_open_play_key(r), r) for r in _extract_open_play_rows(data)]
         print(f"📖 Open plays: {len(keyed)} pending [{', '.join(k for k, _ in keyed)}]")
         if _open_plays_seen is None:

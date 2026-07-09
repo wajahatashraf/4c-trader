@@ -374,6 +374,69 @@ def api_live_games():
         return jsonify({"error": str(e)}), 500
 
 
+@app.route("/api/debug-betting-call", methods=["POST", "GET"])
+def api_debug_betting_call():
+    """Probe an arbitrary betamapola Betting.asmx / Customer.asmx endpoint
+    through the live session (ported from bone). Read-only diagnostic.
+
+    Examples:
+      POST /api/debug-betting-call
+        {"path": "Betting.asmx/GetOpenPlays", "payload": {}}
+      GET  /api/debug-betting-call?path=Betting.asmx/GetOpenPlays
+    """
+    import json as _json
+
+    from browser import timed_call_api
+
+    if request.method == "POST":
+        body = request.get_json(silent=True) or {}
+        api_path = body.get("path") or "Betting.asmx/GetOpenPlays"
+        payload = body.get("payload") or {}
+    else:
+        api_path = request.args.get("path") or "Betting.asmx/GetOpenPlays"
+        try:
+            payload = _json.loads(request.args.get("payload") or "{}")
+        except Exception:
+            payload = {}
+
+    api_path = api_path.lstrip("/")
+    url = f"https://betamapola.com/sports/Api/{api_path}"
+
+    try:
+        with session.lock:
+            _, raw, dur = timed_call_api(
+                session.driver, session.current_token, url, payload
+            )
+        code = None
+        message = None
+        is_success = None
+        session_expired = None
+        try:
+            parsed = _json.loads(raw)
+            parsed_d = parsed.get("d", {}) if isinstance(parsed, dict) else None
+            if isinstance(parsed_d, dict):
+                code = parsed_d.get("Code")
+                message = parsed_d.get("Message")
+                is_success = parsed_d.get("IsSuccess")
+                session_expired = parsed_d.get("SessionExpired")
+        except Exception:
+            pass
+        return jsonify({
+            "url": url,
+            "payload": payload,
+            "duration_s": round(dur, 3),
+            "Code": code,
+            "IsSuccess": is_success,
+            "SessionExpired": session_expired,
+            "Message": message,
+            "raw_preview": raw[:2000] if isinstance(raw, str) else str(raw)[:2000],
+        })
+    except RuntimeError as e:
+        return jsonify({"url": url, "payload": payload, "error": str(e)}), 200
+    except Exception as e:
+        return jsonify({"url": url, "payload": payload, "error": str(e)}), 500
+
+
 @app.route("/api/health-status", methods=["GET"])
 def api_health_status():
     now_str = _now_central().strftime("%H:%M %Z")
