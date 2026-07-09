@@ -3,6 +3,7 @@
 # Background health check + RAM monitor threads
 # ─────────────────────────────────────────────────────────────
 
+import hashlib
 import json
 import os
 import threading
@@ -10,6 +11,7 @@ import time
 
 import psutil
 
+import report_log
 from browser import timed_call_api, token_seconds_remaining
 from config import (
     HEALTH_CHECK_INTERVAL,
@@ -43,6 +45,87 @@ def _looks_like_takeover(msg) -> bool:
         return False
     low = str(msg).lower()
     return any(p in low for p in _TAKEOVER_PHRASES)
+
+
+# ═══════════════════════════════════════════════════════════════
+#  OPEN-PLAYS TRACKER
+# ═══════════════════════════════════════════════════════════════
+# The write-gated probe response IS the account's pending-wager list, so log
+# what each probe sees, and when a row appears that wasn't there on the
+# previous cycle, log the full row + emit a queryable report_log event
+# ("open_play_new"). This surfaces phantom fills: wagers the book holds that
+# never produced a bet_placed (e.g. "Wager already processed" retries).
+
+_open_plays_seen = None  # None until the first parsed response (baseline)
+
+_OPEN_PLAY_ID_FIELDS = (
+    "TicketNumber", "TicketNum", "IdTicket",
+    "WagerNumber", "WagerNum", "IdWager", "WagerId",
+)
+
+_OPEN_PLAY_LIST_KEYS = ("OpenPlays", "Plays", "OpenWagers", "Wagers", "Items", "List")
+
+
+def _open_play_key(row):
+    """Stable identity for one pending-wager row. Prefer explicit ticket/wager
+    ids; fall back to a content hash so an unknown schema still dedupes."""
+    for f in _OPEN_PLAY_ID_FIELDS:
+        v = row.get(f)
+        if v not in (None, 0, "", "0"):
+            return f"{f}={v}"
+    try:
+        blob = json.dumps(row, sort_keys=True, default=str)
+    except Exception:
+        blob = repr(row)
+    return "sha1=" + hashlib.sha1(blob.encode()).hexdigest()[:16]
+
+
+def _extract_open_play_rows(data):
+    """Best-effort: pull the wager rows out of the probe's Data field. The
+    schema isn't pinned down (a bare list, or a dict wrapping one or more
+    lists), so accept the common shapes and return [] for anything else."""
+    if isinstance(data, list):
+        return [r for r in data if isinstance(r, dict)]
+    if isinstance(data, dict):
+        for k in _OPEN_PLAY_LIST_KEYS:
+            v = data.get(k)
+            if isinstance(v, list):
+                return [r for r in v if isinstance(r, dict)]
+        rows = []
+        for v in data.values():
+            if isinstance(v, list):
+                rows.extend(r for r in v if isinstance(r, dict))
+        return rows
+    return []
+
+
+def _track_open_plays(probe_d):
+    """Log the probe's pending-wager view; log + emit any row not seen on the
+    previous cycle. Never raises — must not break the health loop."""
+    global _open_plays_seen
+    try:
+        data = probe_d.get("Data")
+        if data is None:
+            # Null Data is either "no list here" or a transient hiccup — don't
+            # reset the seen-set on it, or every row would re-log as new on
+            # the next good cycle.
+            print("📖 Open plays: Data null (nothing to diff)")
+            return
+        keyed = [(_open_play_key(r), r) for r in _extract_open_play_rows(data)]
+        print(f"📖 Open plays: {len(keyed)} pending [{', '.join(k for k, _ in keyed)}]")
+        if _open_plays_seen is None:
+            for k, r in keyed:
+                print(f"📖 Open-plays baseline {k}: {json.dumps(r, default=str)}")
+            _open_plays_seen = {k for k, _ in keyed}
+            return
+        for k, r in keyed:
+            if k not in _open_plays_seen:
+                print(f"🆕 New open play {k}: {json.dumps(r, default=str)}")
+                report_log.emit("open_play_new", play_key=k, play=r,
+                                open_plays_count=len(keyed))
+        _open_plays_seen = {k for k, _ in keyed}
+    except Exception as exc:
+        print(f"⚠️ Open-plays tracker error (ignored): {exc}")
 
 
 # ═══════════════════════════════════════════════════════════════
@@ -176,6 +259,7 @@ def session_health_check_loop():
                                     print(
                                         f"✅ Write-gated probe OK ({probe_dur:.2f}s)"
                                     )
+                                    _track_open_plays(probe_d)
                             except RuntimeError as probe_err:
                                 probe_err_s = str(probe_err)
                                 if "AUTH_EXPIRED" in probe_err_s:
