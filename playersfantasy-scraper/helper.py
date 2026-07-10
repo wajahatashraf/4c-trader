@@ -571,7 +571,7 @@ def build_pf_schema(game, sport_name, match_id):
         "DrawMoney": "",
 
         # Limits
-        "SpreadLimit": 500,
-        "MoneyLineLimit": 500,
-        "TotalLimit": 500,
+        "SpreadLimit": 1000,
+        "MoneyLineLimit": 1000,
+        "TotalLimit": 1000,
     }
