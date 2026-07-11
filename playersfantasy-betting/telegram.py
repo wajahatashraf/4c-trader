@@ -5,6 +5,8 @@
 
 import json
 import requests
+
+import timings
 from config import TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID, FAILED_BET_CHAT_ID
 
 
@@ -135,6 +137,10 @@ def send_bet_success_notification(game, bet_to_place, time_taken=None,
     if time_taken is not None:
         msg += f"⏱️ Time: {time_taken:.2f}s"
 
+    breakdown = timings.summary()
+    if breakdown:
+        msg += f"\n📐 <code>{breakdown}</code>"
+
     wager_limit = bet_to_place.get("_wager_limit")
     if wager_limit is not None:
         placed_amount = bet_to_place.get("amount", 0)
@@ -176,6 +182,10 @@ def send_bet_failure_notification(game, bet_to_place, error_details,
     if error_msg:
         msg += f"\n\n🔁 <b>Error:</b> {str(error_msg)[:300]}"
 
+    breakdown = timings.summary()
+    if breakdown:
+        msg += f"\n📐 <code>{breakdown}</code>"
+
     route_notification(msg, amount)
 
 
@@ -203,5 +213,9 @@ def send_no_game_notification(payload, mismatch_data, time_taken=None):
 
     if time_taken is not None:
         msg += f"\n⏱️ Time: {time_taken:.2f}s"
+
+    breakdown = timings.summary()
+    if breakdown:
+        msg += f"\n📐 <code>{breakdown}</code>"
 
     route_notification(msg, amount)

@@ -10,6 +10,7 @@ import psutil
 from flask import Flask, request, jsonify
 
 import session
+import timings
 from bet_placer import place_bet
 from game_matcher import match_game_with_retry, fetch_live_games
 from monitors import *
@@ -48,6 +49,7 @@ def api_place_bet():
         return jsonify({"success": False, "message": f"tx_id {tx_id} already processed"}), 200
 
     session.bet_in_progress = True
+    timings.start()
     try:
         game, mismatch = match_game_with_retry(payload)
 
@@ -81,6 +83,10 @@ def api_place_bet():
         })
     finally:
         session.bet_in_progress = False
+        breakdown = timings.summary()
+        if breakdown:
+            print(f"[PF] ⏱️ Step breakdown: {breakdown} | total={time.time() - start_time:.2f}s")
+        timings.stop()
 
 
 def _handle_no_game(payload, mismatch, time_taken):
@@ -124,6 +130,9 @@ def _handle_no_game(payload, mismatch, time_taken):
                 f"Old Handicap: {exp_hcap} | Old Odds: {exp_odds} | "
                 f"New Handicap: {act_hcap} | New Odds: {act_odds}"
             )
+            breakdown = timings.summary()
+            if breakdown:
+                msg += f"\n📐 <code>{breakdown}</code>"
             route_notification(msg, amount)
 
         return jsonify({

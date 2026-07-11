@@ -10,6 +10,7 @@ import time
 
 from bs4 import BeautifulSoup
 
+import timings
 from browser import (
     navigate_to_sports_page,
     extract_aspnet_fields,
@@ -182,9 +183,11 @@ def fetch_live_games(sport=None):
 
         try:
             # Step 1: Load sports page to get ViewState
-            sports_html = navigate_to_sports_page(session.driver)
-            aspnet_fields = extract_aspnet_fields(sports_html)
-            sports_soup = BeautifulSoup(sports_html, "html.parser")
+            with timings.timed("m_sports_get"):
+                sports_html = navigate_to_sports_page(session.driver)
+            with timings.timed("m_parse"):
+                aspnet_fields = extract_aspnet_fields(sports_html)
+                sports_soup = BeautifulSoup(sports_html, "html.parser")
 
             # Step 2: Fetch each section
             for continue_idx, league_list in sections_to_fetch.items():
@@ -220,13 +223,15 @@ def fetch_live_games(sport=None):
                 _, html, duration = js_post_form(
                     session.driver, f"{PF_SPORTS_URL}?WT=0", form_data
                 )
+                timings.record("m_section_post", duration)
                 print(f"[PF] ✅ Section {continue_idx} fetched in {duration:.2f}s")
 
                 if not html:
                     continue
 
                 # Parse games
-                games = parse_schedule_html(html)
+                with timings.timed("m_parse"):
+                    games = parse_schedule_html(html)
                 for game in games:
                     gid = game.get("game_id")
                     if gid:

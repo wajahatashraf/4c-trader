@@ -268,7 +268,15 @@ def navigate_to_sports_page(driver):
     """
     print("[PF] 📡 Loading sports page...")
     driver.get(f"{PF_SPORTS_URL}?WT=0")
-    time.sleep(1.5)
+    # Wait for the page to be ready: either a Continue button (sports page)
+    # or the login form (session expired) — whichever appears first
+    try:
+        WebDriverWait(driver, 10).until(
+            lambda d: d.find_elements(By.CSS_SELECTOR, "input[type='submit'][value='Continue']")
+                      or d.find_elements(By.ID, "ctl00_MainContent_ctlLogin_BtnSubmit")
+        )
+    except Exception:
+        time.sleep(0.5)
     html = driver.page_source
 
     # Verify we're still logged in

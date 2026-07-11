@@ -19,6 +19,7 @@ import time
 
 from bs4 import BeautifulSoup
 
+import timings
 from browser import (
     navigate_to_sports_page,
     extract_aspnet_fields,
@@ -147,28 +148,31 @@ def place_bet(game, bet_to_place, attempt=1, max_attempts=3,
 
             # ─── STEP 1: Load CreateSports.aspx to get ViewState ───
             print(f"[PF] 📡 Step 1: Loading sports page...")
-            session.driver.get(f"{PF_SPORTS_URL}?WT=0")
 
             from selenium.webdriver.common.by import By
             from selenium.webdriver.support.ui import WebDriverWait
             from selenium.webdriver.support import expected_conditions as EC
             wait = WebDriverWait(session.driver, 10)
 
-            # Wait for page to load (any Continue button means sports page is ready)
-            try:
-                wait.until(EC.presence_of_element_located(
-                    (By.CSS_SELECTOR, "input[type='submit'][value='Continue']")
-                ))
-            except Exception:
-                time.sleep(0.5)
+            with timings.timed("p1_sports_get"):
+                session.driver.get(f"{PF_SPORTS_URL}?WT=0")
 
-            sports_html = session.driver.page_source
+                # Wait for page to load (any Continue button means sports page is ready)
+                try:
+                    wait.until(EC.presence_of_element_located(
+                        (By.CSS_SELECTOR, "input[type='submit'][value='Continue']")
+                    ))
+                except Exception:
+                    time.sleep(0.5)
+
+                sports_html = session.driver.page_source
 
             if "ctlLogin" in sports_html and "BtnSubmit" in sports_html:
                 raise RuntimeError("AUTH_EXPIRED: redirected to login on sports page")
 
-            sports_fields = extract_aspnet_fields(sports_html)
-            sports_soup = BeautifulSoup(sports_html, "html.parser")
+            with timings.timed("p1_parse"):
+                sports_fields = extract_aspnet_fields(sports_html)
+                sports_soup = BeautifulSoup(sports_html, "html.parser")
 
             # Verify the league checkbox exists
             league_cb = sports_soup.find("input", {"name": f"lg_{league_id}"})
@@ -199,6 +203,7 @@ def place_bet(game, bet_to_place, attempt=1, max_attempts=3,
             _, schedule_html, dur = js_post_form(
                 session.driver, f"{PF_SPORTS_URL}?WT=0", sports_form
             )
+            timings.record("p2_sports_post", dur)
             print(f"[PF] ✅ Step 2: Schedule loaded in {dur:.2f}s")
 
             if "ctlLogin" in schedule_html and "BtnSubmit" in schedule_html:
@@ -209,17 +214,18 @@ def place_bet(game, bet_to_place, attempt=1, max_attempts=3,
             wager_url = f"{PF_WAGER_URL}?WT=0&lg={league_id}&sel={checkbox_value}"
             print(f"[PF] 📡 Step 3: Loading bet slip: {wager_url}")
 
-            session.driver.get(wager_url)
+            with timings.timed("p3_betslip_get"):
+                session.driver.get(wager_url)
 
-            # Wait for bet slip to load (amount field means it's ready)
-            try:
-                wait.until(EC.presence_of_element_located(
-                    (By.NAME, "WAMT_")
-                ))
-            except Exception:
-                time.sleep(0.5)
+                # Wait for bet slip to load (amount field means it's ready)
+                try:
+                    wait.until(EC.presence_of_element_located(
+                        (By.NAME, "WAMT_")
+                    ))
+                except Exception:
+                    time.sleep(0.5)
 
-            betslip_html = session.driver.page_source
+                betslip_html = session.driver.page_source
 
             if "ctlLogin" in betslip_html and "BtnSubmit" in betslip_html:
                 raise RuntimeError("AUTH_EXPIRED: redirected to login on bet slip page")
@@ -228,6 +234,8 @@ def place_bet(game, bet_to_place, attempt=1, max_attempts=3,
             # IMPORTANT: We must use Selenium's native interaction here, NOT fetch().
             # The sel= URL parameter in Step 3 established the game selection in the
             # ASP.NET page's server-side state.
+
+            _fill_start = time.time()
 
             # Find and fill the amount field
             try:
@@ -318,6 +326,8 @@ def place_bet(game, bet_to_place, attempt=1, max_attempts=3,
             except Exception as e:
                 print(f"[PF] ⚠️ Could not select RISKWIN radio: {e}")
 
+            timings.record("p4_fill", time.time() - _fill_start)
+
             # Click the Continue button
             continue_btns = session.driver.find_elements(
                 By.CSS_SELECTOR, "input[type='submit'][value='Continue']"
@@ -347,6 +357,7 @@ def place_bet(game, bet_to_place, attempt=1, max_attempts=3,
                 time.sleep(0.5)
 
             submit_duration = time.time() - submit_start
+            timings.record("p4_submit", submit_duration)
             confirm_html = session.driver.page_source
             current_url = session.driver.current_url
             print(f"[PF] ✅ Step 4: Form submitted in {submit_duration:.2f}s")
@@ -471,6 +482,7 @@ def _parse_confirmation(html, driver, game, bet_to_place):
 
     if on_confirm_page:
         print("[PF] 📋 Step 5: On ConfirmWager page — entering password and placing bet...")
+        _confirm_start = time.time()
 
         try:
             wait = WebDriverWait(driver, 10)
@@ -558,11 +570,13 @@ def _parse_confirmation(html, driver, game, bet_to_place):
             # Get the result page
             result_html = driver.page_source
             result_url = driver.current_url
+            timings.record("p5_confirm", time.time() - _confirm_start)
             print(f"[PF] ✅ Step 5: Confirmation clicked. URL: {result_url}")
 
             return _parse_final_result(result_html)
 
         except Exception as e:
+            timings.record("p5_confirm", time.time() - _confirm_start)
             print(f"[PF] ❌ Error on confirm page: {e}")
             return {"success": False, "error": f"Confirm page error: {e}",
                     "page_preview": page_preview}
