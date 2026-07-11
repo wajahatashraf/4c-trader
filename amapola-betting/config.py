@@ -90,17 +90,18 @@ RAM_CRITICAL = 85            # restart at this %
 
 # ── Write-gated session probe (Phase 1b, ported from bone) ──
 # In addition to the read-side GetSportOffering probe, the health check fires
-# a write-gated call so it can detect betamapola killing our JWT on the write
+# a session-gated call so it can detect betamapola killing our JWT on the write
 # side ("Another user has taken over your session" / write-side SessionExpired)
 # — which never shows on the read endpoint, so today a bet is the first thing
 # to discover it and pays the relogin on its critical path.
 #
-# Default target: Betting.asmx/GetOpenPlays — betamapola's session-gated
-# "open plays" method (verified live: unauth returns SessionExpired=true, so it
-# requires the same write-side auth as ProcessTicket). NOTE: bone uses
-# GetOpenWagers, which does NOT exist on betamapola ("Unknown web method"), so
-# this URL intentionally differs from bone. Override via env if needed, or flip
-# BETTING_PROBE_ENABLED off without removing the code path.
+# Default target: reports.asmx/GetPendingWagers — the account's real pending-
+# bet list. Previous target Betting.asmx/GetOpenPlays probed OK one second
+# before AddToWager returned SessionExpired=true (2026-07-10, ticket
+# 135926932), so it does NOT gate on DGS supersession. Caveat: the pending-
+# wagers tracker answered normally in that same window too — AddToWager itself
+# is the only endpoint observed to surface the kick, so treat this probe as
+# best-effort, not proof of a live write session.
 #
 # The probe ONLY triggers relogin when the response parses and matches a
 # takeover phrase / Code 5 / SessionExpired. Other failures (HTTP errors,
@@ -109,12 +110,17 @@ RAM_CRITICAL = 85            # restart at this %
 BETTING_PROBE_ENABLED = os.environ.get("BETTING_PROBE_ENABLED", "true").lower() not in ("0", "false", "no")
 BETTING_PROBE_URL = os.environ.get(
     "BETTING_PROBE_URL",
-    "https://betamapola.com/sports/Api/Betting.asmx/GetOpenPlays",
+    "https://betamapola.com/sports/Api/reports.asmx/GetPendingWagers",
 )
+_BETTING_PROBE_PAYLOAD_DEFAULT = {"customerId": USERNAME, "rollingIfBetMode": False}
 try:
-    BETTING_PROBE_PAYLOAD = json.loads(os.environ.get("BETTING_PROBE_PAYLOAD", "{}"))
+    _probe_payload_env = os.environ.get("BETTING_PROBE_PAYLOAD")
+    BETTING_PROBE_PAYLOAD = (
+        json.loads(_probe_payload_env) if _probe_payload_env
+        else _BETTING_PROBE_PAYLOAD_DEFAULT
+    )
 except Exception:
-    BETTING_PROBE_PAYLOAD = {}
+    BETTING_PROBE_PAYLOAD = _BETTING_PROBE_PAYLOAD_DEFAULT
 
 # ── Pending-wagers tracker (reports.asmx) ──
 # GetPendingWagers is the account's actual pending-bet list. Betting.asmx/

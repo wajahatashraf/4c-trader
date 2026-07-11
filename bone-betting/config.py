@@ -131,10 +131,15 @@ RAM_CRITICAL = 85            # restart at this %
 # a write-gated call so it can detect bone.ag's "Another user has taken over
 # your session" kicker (Code 5) — which never shows on the read endpoint.
 #
-# Default target: Betting.asmx/GetOpenWagers — returns the account's pending
-# tickets, so it requires the same write-side auth as ProcessTicket. If a
-# different endpoint turns out to be a better fit, override via env or flip
-# BETTING_PROBE_ENABLED off without removing the code path.
+# Default target: reports.asmx/GetPendingWagers — the account's real pending-
+# bet list. Previous target Betting.asmx/GetOpenWagers 500s on bone (JWT
+# carries a null account claim; verified live 2026-07-09 via
+# /api/debug-betting-call), so the probe had been silently useless — its
+# errors are ignored by design. GetPendingWagers takes customerId in the
+# payload, so the null claim doesn't matter. Caveat (from amapola, same DGS
+# stack, 2026-07-10): reports endpoints answered normally one second before
+# AddToWager returned SessionExpired=true, so treat this probe as best-effort,
+# not proof of a live write session.
 #
 # The probe ONLY triggers relogin when the response parses and matches a
 # takeover phrase. Other failures (HTTP errors, malformed bodies) are logged
@@ -142,12 +147,17 @@ RAM_CRITICAL = 85            # restart at this %
 BETTING_PROBE_ENABLED = os.environ.get("BETTING_PROBE_ENABLED", "true").lower() not in ("0", "false", "no")
 BETTING_PROBE_URL = os.environ.get(
     "BETTING_PROBE_URL",
-    "https://bone.ag/sports/Api/Betting.asmx/GetOpenWagers",
+    "https://bone.ag/sports/Api/reports.asmx/GetPendingWagers",
 )
+_BETTING_PROBE_PAYLOAD_DEFAULT = {"customerId": USERNAME, "rollingIfBetMode": False}
 try:
-    BETTING_PROBE_PAYLOAD = json.loads(os.environ.get("BETTING_PROBE_PAYLOAD", "{}"))
+    _probe_payload_env = os.environ.get("BETTING_PROBE_PAYLOAD")
+    BETTING_PROBE_PAYLOAD = (
+        json.loads(_probe_payload_env) if _probe_payload_env
+        else _BETTING_PROBE_PAYLOAD_DEFAULT
+    )
 except Exception:
-    BETTING_PROBE_PAYLOAD = {}
+    BETTING_PROBE_PAYLOAD = _BETTING_PROBE_PAYLOAD_DEFAULT
 
 # ── Pending-wagers tracker (reports.asmx) ──
 # GetPendingWagers is the account's actual pending-bet list; it takes
