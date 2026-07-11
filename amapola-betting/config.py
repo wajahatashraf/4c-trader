@@ -122,6 +122,11 @@ try:
 except Exception:
     BETTING_PROBE_PAYLOAD = _BETTING_PROBE_PAYLOAD_DEFAULT
 
+# Probe cadence: randomized interval between write-gated probes so the
+# traffic isn't machine-regular (2026-07-10). Env-tunable.
+BETTING_PROBE_MIN_INTERVAL_S = float(os.getenv("BETTING_PROBE_MIN_INTERVAL_S", "45"))
+BETTING_PROBE_MAX_INTERVAL_S = float(os.getenv("BETTING_PROBE_MAX_INTERVAL_S", "90"))
+
 # ── Pending-wagers tracker (reports.asmx) ──
 # GetPendingWagers is the account's actual pending-bet list. Betting.asmx/
 # GetOpenPlays is NOT — DGS "open plays" are open parlay/teaser slots, which

@@ -6,6 +6,7 @@
 import hashlib
 import json
 import os
+import random
 import threading
 import time
 
@@ -21,6 +22,8 @@ from config import (
     BETTING_PROBE_ENABLED,
     BETTING_PROBE_URL,
     BETTING_PROBE_PAYLOAD,
+    BETTING_PROBE_MIN_INTERVAL_S,
+    BETTING_PROBE_MAX_INTERVAL_S,
     PENDING_WAGERS_URL,
     PENDING_WAGERS_PAYLOAD,
     TOKEN_ROTATION_PROBE_ENABLED,
@@ -160,6 +163,7 @@ def session_health_check_loop():
 
     health_check_running = True
     consecutive_failures = 0
+    next_probe_at = 0.0  # write-gated probe fires on a randomized cadence
     print("🔄 Background session health check started (Amapola)")
     time.sleep(15)
 
@@ -231,7 +235,13 @@ def session_health_check_loop():
                         # are advisory: only an actual takeover / Code 5 /
                         # SessionExpired triggers relogin, so a wrong URL or
                         # transient error can never cause a relogin storm.
-                        if BETTING_PROBE_ENABLED:
+                        # Fires on a randomized 45–90s cadence (not every
+                        # cycle) so the probe traffic isn't machine-regular.
+                        if BETTING_PROBE_ENABLED and time.time() >= next_probe_at:
+                            next_probe_at = time.time() + random.uniform(
+                                BETTING_PROBE_MIN_INTERVAL_S,
+                                BETTING_PROBE_MAX_INTERVAL_S,
+                            )
                             try:
                                 _, probe_resp, probe_dur = timed_call_api(
                                     session.driver, session.current_token,
@@ -295,8 +305,22 @@ def session_health_check_loop():
                         elif "AUTH_EXPIRED" in err or "CONNECTION_ERROR" in err:
                             needs_relogin = True
                             relogin_reason = err
+                        elif consecutive_failures >= 3:
+                            # A dead session can answer the offering call with a
+                            # parseable-but-empty body ("Invalid response format")
+                            # forever — observed 2026-07-10 when a garbage-wGBS
+                            # AddToWager killed the session and the loop errored
+                            # every cycle without ever relogging in. Reset the
+                            # counter so a still-broken book retriggers at most
+                            # once per 3 cycles, not every cycle.
+                            needs_relogin = True
+                            relogin_reason = (
+                                f"{consecutive_failures} consecutive health failures: {err}"
+                            )
+                            consecutive_failures = 0
+                            print(f"☠️ Health check failing repeatedly ({err}) → relogin")
                         else:
-                            print(f"⚠️ Health check error: {err}")
+                            print(f"⚠️ Health check error: {err} (attempt {consecutive_failures})")
 
                     except Exception as e:
                         consecutive_failures += 1
