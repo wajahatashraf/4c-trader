@@ -10,7 +10,7 @@ import report_log
 import session
 from bet_placer import place_bet
 from browser import timed_call_api
-from config import HEALTH_CHECK_INTERVAL, OFFERING_URL
+from config import HEALTH_CHECK_INTERVAL, OFFERING_URL, PENDING_WAGERS_PAYLOAD
 from flask import Flask, jsonify, request
 from game_matcher import fetch_live_games, match_game_with_retry
 from monitors import start_ram_monitor
@@ -463,27 +463,34 @@ def api_debug_offering():
 
 @app.route("/api/debug-betting-call", methods=["POST", "GET"])
 def api_debug_betting_call():
-    """Probe an arbitrary bone.ag Betting.asmx / Customer.asmx endpoint to
-    find one that is write-auth-gated (i.e. returns Code 5
-    "Another user has taken over your session" when the JWT was kicked).
+    """Probe an arbitrary bone.ag sports-API endpoint through the live
+    session. Read-only diagnostic. Bare calls default to
+    reports.asmx/GetPendingWagers — the account's real pending-bet list;
+    the Betting.asmx GetOpenWagers/GetOpenPlays endpoints 500 on bone's
+    backend (verified live 2026-07-13).
 
     Examples:
+      GET  /api/debug-betting-call            (pending wagers)
       POST /api/debug-betting-call
-        {"path": "Betting.asmx/GetOpenWagers", "payload": {}}
-      GET  /api/debug-betting-call?path=Betting.asmx/GetOpenWagers
+        {"path": "Betting.asmx/GetOpenPlays", "payload": {}}
     """
     import json as _json
 
     if request.method == "POST":
         body = request.get_json(silent=True) or {}
-        api_path = body.get("path") or "Betting.asmx/GetOpenWagers"
+        api_path = body.get("path") or "reports.asmx/GetPendingWagers"
         payload = body.get("payload") or {}
     else:
-        api_path = request.args.get("path") or "Betting.asmx/GetOpenWagers"
+        api_path = request.args.get("path") or "reports.asmx/GetPendingWagers"
         try:
             payload = _json.loads(request.args.get("payload") or "{}")
         except Exception:
             payload = {}
+    # GetPendingWagers needs customerId in the payload (bone's JWT carries a
+    # null account claim), so an empty payload would 500 the same way the old
+    # Betting.asmx defaults did.
+    if not payload and api_path.rstrip("/").endswith("GetPendingWagers"):
+        payload = PENDING_WAGERS_PAYLOAD
 
     api_path = api_path.lstrip("/")
     url = f"https://bone.ag/sports/Api/{api_path}"

@@ -9,7 +9,7 @@ import monitors
 import report_log
 import session
 from bet_placer import place_bet
-from config import HEALTH_CHECK_INTERVAL
+from config import HEALTH_CHECK_INTERVAL, PENDING_WAGERS_PAYLOAD
 from flask import Flask, jsonify, request
 from game_matcher import fetch_live_games, match_game_with_retry
 from monitors import start_ram_monitor
@@ -376,13 +376,16 @@ def api_live_games():
 
 @app.route("/api/debug-betting-call", methods=["POST", "GET"])
 def api_debug_betting_call():
-    """Probe an arbitrary betamapola Betting.asmx / Customer.asmx endpoint
-    through the live session (ported from bone). Read-only diagnostic.
+    """Probe an arbitrary betamapola sports-API endpoint through the live
+    session (ported from bone). Read-only diagnostic. Bare calls default to
+    reports.asmx/GetPendingWagers — the account's real pending-bet list;
+    Betting.asmx/GetOpenPlays answers OK here but lists open parlay/teaser
+    slots, not pending bets.
 
     Examples:
+      GET  /api/debug-betting-call            (pending wagers)
       POST /api/debug-betting-call
         {"path": "Betting.asmx/GetOpenPlays", "payload": {}}
-      GET  /api/debug-betting-call?path=Betting.asmx/GetOpenPlays
     """
     import json as _json
 
@@ -390,14 +393,18 @@ def api_debug_betting_call():
 
     if request.method == "POST":
         body = request.get_json(silent=True) or {}
-        api_path = body.get("path") or "Betting.asmx/GetOpenPlays"
+        api_path = body.get("path") or "reports.asmx/GetPendingWagers"
         payload = body.get("payload") or {}
     else:
-        api_path = request.args.get("path") or "Betting.asmx/GetOpenPlays"
+        api_path = request.args.get("path") or "reports.asmx/GetPendingWagers"
         try:
             payload = _json.loads(request.args.get("payload") or "{}")
         except Exception:
             payload = {}
+    # GetPendingWagers needs customerId in the payload (the JWT account claim
+    # can be null), so an empty payload can't be sent as-is.
+    if not payload and api_path.rstrip("/").endswith("GetPendingWagers"):
+        payload = PENDING_WAGERS_PAYLOAD
 
     api_path = api_path.lstrip("/")
     url = f"https://betamapola.com/sports/Api/{api_path}"
