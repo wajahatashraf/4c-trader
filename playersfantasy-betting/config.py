@@ -78,6 +78,12 @@ SPORT_ALIASES = {
     "MMA": ["MMA"],
 }
 
+# ── Bet limits ──
+# PF rejects online wagers under $25 ("Minimum Wager Online not reached.
+# Your Current Wager Limit is 25 USD"), so sub-minimum requests are skipped
+# up front instead of burning a full place attempt the book will refuse.
+MIN_BET_AMOUNT = float(os.getenv("PF_MIN_BET_AMOUNT", "25"))
+
 # ── Background monitor settings ──
 HEALTH_CHECK_INTERVAL = 30   # seconds
 RAM_CHECK_INTERVAL = 1200    # 20 minutes

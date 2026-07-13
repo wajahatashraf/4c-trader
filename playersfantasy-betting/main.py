@@ -16,7 +16,7 @@ from game_matcher import match_game_with_retry, fetch_live_games
 from monitors import *
 from odds import format_odds
 from telegram import *
-from config import HEALTH_CHECK_INTERVAL
+from config import HEALTH_CHECK_INTERVAL, MIN_BET_AMOUNT
 from scheduler import start_scheduler, _is_active_hours, _now_central, START_HOUR, STOP_HOUR
 
 app = Flask(__name__)
@@ -47,6 +47,18 @@ def api_place_bet():
     if tx_id is not None and tx_id in session.already_processed_txids:
         print(f"[PF] ⚠️ Duplicate tx_id rejected: {tx_id}")
         return jsonify({"success": False, "message": f"tx_id {tx_id} already processed"}), 200
+
+    # ── Book minimum gate ──
+    try:
+        amount = float(payload.get("bet_to_place", {}).get("amount"))
+    except (TypeError, ValueError):
+        amount = None
+    if amount is not None and amount < MIN_BET_AMOUNT:
+        print(f"[PF] ⚠️ Ignoring bet below ${MIN_BET_AMOUNT:g} book minimum: ${amount:g}")
+        return jsonify({
+            "success": False,
+            "message": f"Bet amount ${amount:g} is below PF's ${MIN_BET_AMOUNT:g} online minimum — ignored",
+        }), 200
 
     session.bet_in_progress = True
     timings.start()
