@@ -291,6 +291,16 @@ def place_bet(game, bet_to_place, attempt=1, max_attempts=3,
                 return _relogin_and_retry(game, bet_to_place, sport_name, attempt, max_attempts,
                                           start_time, is_aggregator_bet, retries_attempted=retries_attempted,
                                           trigger=f"AddToWager: {err_msg}")
+            # "No active lines present" (Code 1): the post-relogin retry reuses the
+            # already-matched game, but a freshly logged-in session sometimes has no
+            # offering state yet, so GBS refuses the wager. One offering re-fetch
+            # registers the lines with this session and re-validates the price
+            # before retrying (worsened-beyond-tolerance prices still reject).
+            if attempt < max_attempts and "no active lines" in err_msg.lower():
+                return _retry_without_relogin(game, bet_to_place, sport_name, attempt, max_attempts,
+                                              start_time, is_aggregator_bet,
+                                              retries_attempted=retries_attempted,
+                                              trigger=f"AddToWager: {err_msg}")
             return _fail(game, bet_to_place, f"AddToWager error: {err_msg}",
                          expected_vs_actual, start_time, is_aggregator_bet,
                          retries_attempted=retries_attempted)
@@ -778,9 +788,13 @@ def _relogin_and_retry(game, bet_to_place, sport_name, attempt, max_attempts,
 
 
 def _retry_without_relogin(game, bet_to_place, sport_name, attempt, max_attempts,
-                           start_time, is_aggregator_bet, retries_attempted=None):
+                           start_time, is_aggregator_bet, retries_attempted=None,
+                           trigger=""):
     """Retry the full AddToWager → ProcessTicket flow without relogin (for non-session errors)."""
-    print(f"🔄 Retry without relogin (attempt {attempt + 1}/{max_attempts})")
+    print(f"🔄 Re-fetch offering and retry without relogin (attempt {attempt + 1}/{max_attempts})")
+    report_log.emit("slow_step", kind="offering_refetch", trigger=trigger,
+                    attempt=attempt, max_attempts=max_attempts,
+                    elapsed_so_far_s=round(time.time() - start_time, 3) if start_time else None)
     refreshed, mismatch = _refresh_and_match(game, bet_to_place, is_aggregator_bet)
     if refreshed:
         return place_bet(refreshed, bet_to_place, attempt + 1, max_attempts,
