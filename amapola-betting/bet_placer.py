@@ -291,6 +291,16 @@ def place_bet(game, bet_to_place, attempt=1, max_attempts=3,
                 return _relogin_and_retry(game, bet_to_place, sport_name, attempt, max_attempts,
                                           start_time, is_aggregator_bet, retries_attempted=retries_attempted,
                                           trigger=f"AddToWager: {err_msg}")
+            # "Wager already processed." (Code 1): either a previous attempt's
+            # write actually landed (response lost) or GBS slip-state noise
+            # (fresh session / consumed wGBS). Never guess — check the book's
+            # pending-wager list and recover the fill or retry accordingly.
+            if "already processed" in err_msg.lower():
+                return _handle_already_processed(
+                    game, bet_to_place, err_msg, "AddToWager", sport_name,
+                    attempt, max_attempts, expected_vs_actual,
+                    start_time, is_aggregator_bet,
+                    retries_attempted=retries_attempted)
             # "No active lines present" (Code 1): the post-relogin retry reuses the
             # already-matched game, but a freshly logged-in session sometimes has no
             # offering state yet, so GBS refuses the wager. One offering re-fetch
@@ -416,12 +426,16 @@ def place_bet(game, bet_to_place, attempt=1, max_attempts=3,
                                           start_time, is_aggregator_bet, retries_attempted=retries_attempted,
                                           trigger=f"ProcessTicket SessionExpired: {error_msg}")
 
-            # "already processed" — bet likely went through, don't retry or relogin
+            # "already processed" — the wager may genuinely have landed (lost
+            # response) or the slip token was consumed without a fill. Check
+            # the book's pending list: recover the fill, or retry on verified
+            # absence, or fail closed if the check itself fails.
             if "already processed" in error_msg.lower():
-                print("⚠️ 'Wager already processed' — bet may have been accepted. Not retrying.")
-                return _fail(game, bet_to_place, error_msg,
-                             expected_vs_actual, start_time, is_aggregator_bet,
-                             response=process_response, retries_attempted=retries_attempted)
+                return _handle_already_processed(
+                    game, bet_to_place, error_msg, "ProcessTicket", sport_name,
+                    attempt, max_attempts, expected_vs_actual,
+                    start_time, is_aggregator_bet,
+                    retries_attempted=retries_attempted, response=process_response)
 
             # "Exceeds maximum wager amount … the limit is: <X>" — book is telling us
             # the cap. Cascade retries at decreasing % of that cap so a smaller bet
@@ -585,15 +599,100 @@ def _are_odds_acceptable(expected, actual, is_aggregator):
 
 
 def _fail(game, bet_to_place, error_msg, expected_vs_actual=None,
-          start_time=None, is_aggregator_bet=False, response=None, retries_attempted=None):
+          start_time=None, is_aggregator_bet=False, response=None, retries_attempted=None,
+          book_check=None):
     error_result = {"success": False, "error": error_msg}
     if response:
         error_result["response"] = response
+    # Book-side truth check: _fail only fires on the bet path, i.e. after (or
+    # while retrying) a write attempt, so before telling anyone the bet failed,
+    # ask the live pending-wager list whether it actually landed. Callers that
+    # already ran the check pass its (status, row) in to avoid a second fetch.
+    game_num = game.get("GameNum") if isinstance(game, dict) else None
+    if book_check is None and game_num is not None:
+        import session as _session
+        from monitors import find_pending_wager_for_game
+        book_check = find_pending_wager_for_game(
+            _session.driver, _session.current_token, game_num)
+    if book_check is not None:
+        status, row = book_check
+        error_result["book_check"] = status
+        if status == "found":
+            ticket = row.get("TicketNumber")
+            error_result["book_ticket"] = ticket
+            print(f"🚨 Failed bet IS on the book — ticket {ticket} (do NOT re-bet)")
+            report_log.emit("phantom_fill_detected", match_id=game_num,
+                            ticket=ticket, error=str(error_msg)[:200])
     time_taken = time.time() - start_time if start_time else None
     send_bet_failure_notification(game, bet_to_place, error_result, expected_vs_actual,
                                   time_taken=time_taken, is_aggregator_bet=is_aggregator_bet,
                                   retries_attempted=retries_attempted)
     return error_result
+
+
+def _handle_already_processed(game, bet_to_place, error_msg, where, sport_name,
+                              attempt, max_attempts, expected_vs_actual,
+                              start_time, is_aggregator_bet,
+                              retries_attempted=None, response=None):
+    """Disambiguate 'Wager already processed.' against the book's own
+    pending-wager list instead of guessing:
+      found   → the wager actually landed (e.g. the response to a successful
+                write got lost) — report the FILL with the real ticket number
+                so the seeder records it and never re-bets.
+      absent  → GBS slip-state noise (fresh session / consumed wGBS token) —
+                one offering re-fetch retry is safe.
+      unknown → the check itself failed; fail closed (retrying without proof
+                of absence risks a double bet)."""
+    import session as _session
+    from monitors import find_pending_wager_for_game
+    game_num = game.get("GameNum")
+    status, row = find_pending_wager_for_game(
+        _session.driver, _session.current_token, game_num)
+
+    if status == "found":
+        ticket = row.get("TicketNumber")
+        # Reports.asmx amounts arrive in cents (AmountWagered 65000 == $650).
+        to_win = row.get("ToWinAmount")
+        to_win_dollars = round(to_win / 100.0, 2) if isinstance(to_win, (int, float)) else ""
+        print(f"✅ '{error_msg}' at {where} but wager IS on the book — "
+              f"ticket {ticket}; reporting as fill")
+        report_log.emit("phantom_fill_recovered", match_id=game_num,
+                        ticket=ticket, where=where, trigger=str(error_msg)[:200])
+        compat_save_response = {
+            "TicketNumber": ticket,
+            "Bets": [{
+                "Risk": bet_to_place.get("amount"),
+                "Win": to_win_dollars,
+                "BetItems": [{"Odds": row.get("FinalMoney")}],
+            }],
+        }
+        time_taken = time.time() - start_time if start_time else None
+        send_bet_success_notification(
+            game, bet_to_place, compat_save_response, None, time_taken,
+            is_aggregator_bet=is_aggregator_bet,
+            retries_attempted=retries_attempted,
+            note=f"recovered via pending-wagers check after '{error_msg}'",
+        )
+        return {
+            "success": True,
+            "attempts": attempt,
+            "ticket_number": ticket,
+            "save_response": compat_save_response,
+            "recovered_from": f"{where}: {error_msg}",
+        }
+
+    if status == "absent" and attempt < max_attempts:
+        print(f"🔄 '{error_msg}' at {where}, verified NOT on book — "
+              f"slip-state noise; re-fetch offering and retry")
+        return _retry_without_relogin(game, bet_to_place, sport_name, attempt, max_attempts,
+                                      start_time, is_aggregator_bet,
+                                      retries_attempted=retries_attempted,
+                                      trigger=f"{where}: {error_msg} (verified absent on book)")
+
+    return _fail(game, bet_to_place, f"{where} error: {error_msg}",
+                 expected_vs_actual, start_time, is_aggregator_bet,
+                 response=response, retries_attempted=retries_attempted,
+                 book_check=(status, row))
 
 
 def _refresh_and_match(game, bet_to_place, is_aggregator_bet):
@@ -778,13 +877,20 @@ def _relogin_and_retry(game, bet_to_place, sport_name, attempt, max_attempts,
     # Was time.sleep(1.5). relogin() already blocks until the fresh JWT is
     # extracted, so this is only settle padding — keep it short on the bet path.
     time.sleep(0.5)
-    # A relogin fires on an auth/session failure, not a line move, so the offering
-    # hasn't changed: reuse the already-matched game and skip the ~0.5s offering
-    # re-fetch + re-match. If the line DID move during the relogin, ProcessTicket
-    # returns "line changed" and the standard refresh path re-validates next attempt.
-    print("⚡ Reusing already-matched game after relogin (skipping offering re-fetch)")
-    return place_bet(game, bet_to_place, attempt + 1, max_attempts,
-                     start_time, is_aggregator_bet, retries_attempted=retries_attempted)
+    # The offering re-fetch is NOT an optimization target: a freshly logged-in
+    # GBS session has no offering/slip state registered, and skipping the
+    # re-fetch made AddToWager/ProcessTicket fail in three disguises ("No
+    # active lines present", "Wager already processed.", "Below Minimum wager
+    # amount for 0" — the book saw a $0 wager). Re-fetching registers the
+    # offering with the new session and re-validates the line, like bone.
+    refreshed, mismatch = _refresh_and_match(game, bet_to_place, is_aggregator_bet)
+    if refreshed:
+        return place_bet(refreshed, bet_to_place, attempt + 1, max_attempts,
+                         start_time, is_aggregator_bet, retries_attempted=retries_attempted)
+    error_msg = _build_mismatch_error(mismatch)
+    return _fail(game, bet_to_place, error_msg,
+                 start_time=start_time, is_aggregator_bet=is_aggregator_bet,
+                 retries_attempted=retries_attempted)
 
 
 def _retry_without_relogin(game, bet_to_place, sport_name, attempt, max_attempts,

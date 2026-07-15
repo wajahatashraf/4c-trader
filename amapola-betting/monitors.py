@@ -39,6 +39,15 @@ from telegram import send_telegram_message
 # above the observed early-kick margin.
 TOKEN_REFRESH_BUFFER_S = int(os.getenv("TOKEN_REFRESH_BUFFER_S", "300"))
 
+# Age-based proactive soft relogin: write-side session kicks correlate with
+# time since OUR login (07-02..07-09 stats: <10 min ≈ 25% first-attempt kick,
+# >17 min ≈ 85%), and a fresh login always wins. Refreshing every ~10 min
+# keeps bets on young sessions instead of paying a reactive relogin (or a
+# retry-path miss) on the bet's critical path. 0 disables. A ±60s jitter is
+# applied per cycle so the logins aren't machine-regular.
+PROACTIVE_RELOGIN_S = int(os.getenv("PROACTIVE_RELOGIN_S", "600"))
+PROACTIVE_RELOGIN_JITTER_S = int(os.getenv("PROACTIVE_RELOGIN_JITTER_S", "60"))
+
 
 # betamapola returns this when the JWT was kicked by another login. Only shows
 # on write-side endpoints — read-side GetSportOffering looks healthy after a
@@ -136,6 +145,61 @@ def _track_pending_wagers(driver, token):
         print(f"⚠️ Pending-wagers tracker error (ignored): {exc}")
 
 
+def _accepted_epoch_s(row):
+    """AcceptedDateTime arrives as '/Date(1784130220407)/' (epoch ms)."""
+    raw = str(row.get("AcceptedDateTime") or "")
+    digits = "".join(ch for ch in raw if ch.isdigit())
+    return int(digits) / 1000.0 if digits else None
+
+
+def find_pending_wager_for_game(driver, token, game_num, max_age_s=180):
+    """Fetch the live pending-wager list and report whether a wager for
+    game_num was accepted within the last max_age_s seconds.
+
+    Returns (status, row):
+      ("found", row)    — a fresh pending wager for this game exists on the book
+      ("absent", None)  — the list was fetched OK and holds no such wager
+      ("unknown", None) — the check itself failed; DO NOT retry the bet on this
+
+    Used by the bet path to disambiguate "Wager already processed.": "found"
+    means the wager actually landed (report the fill, never re-bet); "absent"
+    means the error was GBS slip-state noise and a retry is safe; "unknown"
+    must fail closed — retrying without proof of absence risks a double bet.
+    Never raises. Recency is judged from the book's AcceptedDateTime — a true
+    UTC epoch (verified 2026-07-15: /Date(1784130220407)/ matched our logs to
+    the second) — against our wall clock; rows without a parseable timestamp
+    count as recent to stay on the safe (no re-bet) side.
+    """
+    try:
+        # Callers (bet_placer failure paths) never hold session.lock here;
+        # the plain Lock is NOT reentrant, so this must not be called from
+        # inside a `with lock:` block.
+        with lock:
+            _, raw, _ = timed_call_api(driver, token, PENDING_WAGERS_URL,
+                                       PENDING_WAGERS_PAYLOAD)
+        d = json.loads(raw).get("d", {}) if raw else {}
+        data = d.get("Data")
+        if not d.get("IsSuccess", False) or data is None:
+            print(f"⚠️ find_pending_wager_for_game: unusable response "
+                  f"(Code={d.get('Code')} Msg={str(d.get('Message'))[:80]})")
+            return "unknown", None
+        rows = _extract_wager_rows(data)
+        candidates = [r for r in rows
+                      if str(r.get("GameNum")) == str(game_num)]
+        if not candidates:
+            return "absent", None
+        for r in candidates:
+            accepted = _accepted_epoch_s(r)
+            if accepted is None or time.time() - accepted <= max_age_s:
+                print(f"📖 Pending wager found for game {game_num}: "
+                      f"{_pending_wager_key(r)} accepted={r.get('AcceptedDateTimeString')}")
+                return "found", r
+        return "absent", None
+    except Exception as exc:
+        print(f"⚠️ find_pending_wager_for_game error: {exc}")
+        return "unknown", None
+
+
 # ═══════════════════════════════════════════════════════════════
 #  HEALTH CHECK
 # ═══════════════════════════════════════════════════════════════
@@ -164,6 +228,9 @@ def session_health_check_loop():
     health_check_running = True
     consecutive_failures = 0
     next_probe_at = 0.0  # write-gated probe fires on a randomized cadence
+    # Age threshold for the next proactive relogin, re-jittered after each one.
+    next_age_relogin_at = PROACTIVE_RELOGIN_S + random.uniform(
+        -PROACTIVE_RELOGIN_JITTER_S, PROACTIVE_RELOGIN_JITTER_S)
     print("🔄 Background session health check started (Amapola)")
     time.sleep(15)
 
@@ -193,6 +260,29 @@ def session_health_check_loop():
                     print(f"✅ Proactive token refresh OK — new token exp in {new_remaining}s (Amapola)")
                 except Exception as e:
                     print(f"❌ Proactive token refresh failed: {e}")
+                time.sleep(HEALTH_CHECK_INTERVAL)
+                continue
+
+            # ── Proactive age-based refresh ──
+            # Don't let the session grow old between bets: first-attempt
+            # AddToWager kicks climb steeply with session age (see
+            # PROACTIVE_RELOGIN_S above). bet_in_progress was already
+            # checked at the top of the loop, so this never lands a relogin
+            # on a bet's critical path.
+            session_age = (time.time() - session.last_login_time
+                           if getattr(session, "last_login_time", None) else None)
+            if (PROACTIVE_RELOGIN_S > 0 and session_age is not None
+                    and session_age >= next_age_relogin_at):
+                print(f"⏰ Session age {session_age:.0f}s ≥ {next_age_relogin_at:.0f}s — "
+                      f"proactive soft relogin (Amapola)")
+                try:
+                    _safe_relogin()
+                    last_health_check_status = "PROACTIVE_AGE_REFRESH"
+                    print("✅ Proactive age-based relogin OK (Amapola)")
+                except Exception as e:
+                    print(f"❌ Proactive age-based relogin failed: {e}")
+                next_age_relogin_at = PROACTIVE_RELOGIN_S + random.uniform(
+                    -PROACTIVE_RELOGIN_JITTER_S, PROACTIVE_RELOGIN_JITTER_S)
                 time.sleep(HEALTH_CHECK_INTERVAL)
                 continue
 

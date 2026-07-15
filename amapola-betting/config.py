@@ -80,6 +80,12 @@ try:
 except Exception:
     pass
 
+# ── Bet limits ──
+# betamapola rejects wagers under $10 ("Below Minimum wager amount … the
+# limit is: 10"), so sub-minimum requests are skipped up front instead of
+# burning a full place attempt the book will refuse.
+MIN_BET_AMOUNT = float(os.getenv("AMAPOLA_MIN_BET_AMOUNT", "10"))
+
 # ── Background monitor settings ──
 # Tighter interval = faster detection of an externally-kicked session (the
 # write-gated probe runs each cycle), which shrinks the window in which a bet is

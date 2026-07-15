@@ -87,7 +87,8 @@ def _get_team_names(game):
 
 def send_bet_success_notification(game, bet_to_place, save_response,
                                   expected_vs_actual=None, time_taken=None,
-                                  is_aggregator_bet=False, retries_attempted=None):
+                                  is_aggregator_bet=False, retries_attempted=None,
+                                  note=None):
     visitor, home = _get_team_names(game)
     bet_type = bet_to_place.get("type", "").upper()
     team = bet_to_place.get("team", "")
@@ -119,6 +120,9 @@ def send_bet_success_notification(game, bet_to_place, save_response,
 
     if time_taken is not None:
         msg += f"⏱️ Time: {time_taken:.2f}s\n"
+
+    if note:
+        msg += f"♻️ {note}\n"
 
     if retries_attempted is not None:
         msg += f"🔁 Retried {retries_attempted}x"
@@ -216,6 +220,17 @@ def send_bet_failure_notification(game, bet_to_place, error_details,
     err_msg = error_details.get("error", "") if isinstance(error_details, dict) else str(error_details)
     if err_msg:
         msg += f"\n⚠️ {err_msg[:200]}"
+
+    # Book-side verification stamped by _fail: turns "did it actually land?"
+    # from a manual log dig into a line on every failure alert.
+    book_check = error_details.get("book_check") if isinstance(error_details, dict) else None
+    if book_check == "found":
+        msg += (f"\n🚨 FOUND ON BOOK — ticket {error_details.get('book_ticket')} "
+                f"(bet DID land, do NOT re-bet)")
+    elif book_check == "absent":
+        msg += "\n✅ Verified: NOT on book"
+    elif book_check == "unknown":
+        msg += "\n⚠️ Book check failed — verify pending wagers manually"
 
     if retries_attempted is not None:
         msg += f"\n🔁 Retried {retries_attempted}x"

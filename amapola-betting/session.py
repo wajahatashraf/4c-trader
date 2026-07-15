@@ -24,6 +24,10 @@ _CENTRAL = pytz.timezone("America/Chicago")
 driver = None
 current_token = None
 wgbs_value = None
+# Epoch of the last successful (soft or hard) login. The health loop uses it
+# for the age-based proactive relogin: write-side kicks correlate with session
+# age (>17 min ≈ 85% kick on first AddToWager), and a fresh login always wins.
+last_login_time = None
 lock = threading.Lock()
 relogin_lock = threading.Lock()
 relogin_in_progress = False
@@ -140,7 +144,7 @@ def soft_relogin():
     LogInAccount) but reuses the live Chrome. Returns the new token on success;
     raises RuntimeError on failure so the caller can fall back to full.
     """
-    global driver, current_token
+    global driver, current_token, last_login_time
 
     from selenium.webdriver.common.by import By
     from selenium.webdriver.support import expected_conditions as EC
@@ -212,6 +216,7 @@ def soft_relogin():
             raise RuntimeError("soft_relogin: fresh JWT not seen within 6s of submit")
 
         current_token = token
+        last_login_time = time.time()
         dur = time.time() - t0
         print(f"✅ Soft relogin succeeded in {dur:.2f}s — token refreshed: {token[:30]}...")
         log_token_claims(token, where="soft-relogin")
@@ -240,7 +245,7 @@ def soft_relogin():
 
 def create_new_driver():
     """Quit old driver, kill zombies, create fresh driver + token."""
-    global driver, current_token, wgbs_value
+    global driver, current_token, wgbs_value, last_login_time
 
     is_relogin = driver is not None
 
@@ -253,6 +258,7 @@ def create_new_driver():
 
     kill_zombie_chromes()
     driver, current_token = create_driver(headless=True, max_retries=10)
+    last_login_time = time.time()
     print("✅ Logged in — driver is live (Amapola)")
     # if wgbs_value is not None:
     #     print(f"🔑 wGBS stored in session: {wgbs_value}")
@@ -319,6 +325,12 @@ def _safe_relogin(dead_driver=None):
                     print("⏬ Falling back to full create_new_driver()")
                 create_new_driver()
                 _soft_relogin_consecutive_failures = 0
+            elif pending_bets:
+                # Bets that arrived during THIS soft relogin got queued by
+                # main.py (relogin_in_progress was set). create_new_driver
+                # drains its own queue; the soft path must too, or a bet
+                # queued in the 2-5s window sits until the next hard relogin.
+                threading.Thread(target=_drain_pending_bets, daemon=True).start()
         finally:
             relogin_in_progress = False
             session_dead = False

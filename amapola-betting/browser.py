@@ -319,8 +319,14 @@ def extract_wgbs(driver):
     Strategy:
       1. Try to read it from the AngularJS service scope (most reliable)
       2. Try JS global variables
-      3. Scan network logs for a recent request containing wGBS
-      4. Fallback: generate a random value matching the same formula
+      3. Fallback: generate a random value matching the same formula
+
+    Never scan network logs for a wGBS: any value found there has already
+    been sent to the server, and GBS rejects a consumed slip token with
+    "Wager already processed." (2026-07-15 GSV@IND miss — the F5-retry
+    resurrected the exact wGBS the failed ProcessTicket had consumed).
+    A fresh random is always safe: the site itself generates wGBS as
+    Math.random() * (70 - 1) + 1 per page load.
     """
     import random
 
@@ -397,27 +403,7 @@ def extract_wgbs(driver):
         except Exception:
             pass
 
-    # ── Method 3: Scan network logs for any request that sent a wGBS field ──
-    try:
-        logs = driver.get_log("performance")
-        for entry in logs:
-            try:
-                msg = json.loads(entry["message"])["message"]
-                if msg["method"] == "Network.requestWillBeSent":
-                    post_data = msg["params"]["request"].get("postData", "")
-                    if post_data and "wGBS" in post_data:
-                        data = json.loads(post_data)
-                        val = data.get("wGBS")
-                        if val is not None:
-                            result = float(val)
-                            print(f"✅ wGBS found in network logs: {result}")
-                            return result
-            except Exception:
-                continue
-    except Exception:
-        pass
-
-    # ── Method 4: Generate random wGBS matching the site's formula ──
+    # ── Method 3: Generate random wGBS matching the site's formula ──
     # The site uses: Math.random() * (70 - 1) + 1  → random float between 1 and 70
     fallback_wgbs = random.random() * 69 + 1
     print(f"⚠️ wGBS not found in browser — generated random fallback: {fallback_wgbs}")
@@ -636,6 +622,26 @@ def refresh_page(driver):
         if not ready:
             # Readiness never confirmed — short fixed settle as a safety net.
             time.sleep(0.5)
+
+        # The injector comes up before $ticketService populates Ticket.wGBS;
+        # extracting wGBS in that gap used to fall through to unsafe fallbacks
+        # (2026-07-15: the network-log scan returned a consumed token). Give the
+        # ticket service up to 2s to publish a fresh wGBS before returning.
+        wgbs_deadline = time.time() + 2
+        while time.time() < wgbs_deadline:
+            try:
+                has_wgbs = driver.execute_script(
+                    "try { var ts = angular.element(document.body).injector()"
+                    ".get('$ticketService'); return !!(ts && ts.Ticket && "
+                    "ts.Ticket.wGBS > 0); } catch(e){ return false; }"
+                )
+                if has_wgbs:
+                    break
+            except UnexpectedAlertPresentException:
+                _accept_any_alert()
+            except Exception:
+                pass
+            time.sleep(0.1)
 
         print("✅ Page refreshed — wager session cleared")
         return True

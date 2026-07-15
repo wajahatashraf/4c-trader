@@ -9,7 +9,7 @@ import monitors
 import report_log
 import session
 from bet_placer import place_bet
-from config import HEALTH_CHECK_INTERVAL, PENDING_WAGERS_PAYLOAD
+from config import HEALTH_CHECK_INTERVAL, MIN_BET_AMOUNT, PENDING_WAGERS_PAYLOAD
 from flask import Flask, jsonify, request
 from game_matcher import fetch_live_games, match_game_with_retry
 from monitors import start_ram_monitor
@@ -149,6 +149,21 @@ def api_place_bet():
         report_log.emit("bet_missed", req_id=req_id, tx_id=tx_id, reason="duplicate_txid",
                         elapsed_s=round(time.time() - start_time, 3))
         return jsonify({"success": False, "message": f"tx_id {dup_ids[0]} already processed"}), 200
+
+    # ── Book minimum gate ──
+    try:
+        amount = float(bet_to_place.get("amount"))
+    except (TypeError, ValueError):
+        amount = None
+    if amount is not None and amount < MIN_BET_AMOUNT:
+        print(f"⚠️ Ignoring bet below ${MIN_BET_AMOUNT:g} book minimum: ${amount:g}")
+        report_log.emit("bet_missed", req_id=req_id, tx_id=tx_id,
+                        reason="below_book_minimum", amount=amount,
+                        elapsed_s=round(time.time() - start_time, 3))
+        return jsonify({
+            "success": False,
+            "message": f"Bet amount ${amount:g} is below Amapola's ${MIN_BET_AMOUNT:g} minimum — ignored",
+        }), 200
 
     # ── Chrome readiness check ──
     if session.driver is None or session.relogin_in_progress:
@@ -321,6 +336,11 @@ def _handle_no_game(payload, mismatch, time_taken, retries_attempted=None, req_i
         }), 200
     else:
         send_no_game_notification(payload, mismatch, time_taken=time_taken, retries_attempted=retries_attempted)
+        # "empty_board" = the offering itself came back with no games (session-
+        # state outage) vs "no_game" = the board had games but not this one.
+        is_empty_board = bool(mismatch) and any(
+            isinstance(m, dict) and m.get("empty_board") for m in mismatch
+        )
         report_log.emit(
             "bet_missed",
             req_id=req_id,
@@ -330,7 +350,7 @@ def _handle_no_game(payload, mismatch, time_taken, retries_attempted=None, req_i
             bet_type=bet_to_place_info.get("type"),
             team=bet_to_place_info.get("team"),
             amount=bet_to_place_info.get("amount"),
-            reason="no_game",
+            reason="empty_board" if is_empty_board else "no_game",
             retries=retries_attempted,
             is_aggregator=payload.get("is_aggregator_bet", False),
             elapsed_s=round(time_taken, 3),

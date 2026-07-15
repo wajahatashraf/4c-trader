@@ -6,6 +6,7 @@
 import json
 import time
 
+import report_log
 from browser import timed_call_api
 from config import OFFERING_URL, SPORT_CONFIGS, SPORT_ALIASES
 from odds import normalize_team, get_team_names, extract_line_data, format_odds, odds_within_tolerance
@@ -261,6 +262,7 @@ def match_game_with_retry(payload, max_retries=3):
     """Match game with retries + tolerance check. Returns (game, mismatch, attempts)."""
     last_mismatch = None
     last_game = None
+    board_was_empty = False
 
     sport_name = payload.get("bet_to_place", {}).get("sport_name")
     if sport_name:
@@ -272,6 +274,7 @@ def match_game_with_retry(payload, max_retries=3):
 
         try:
             live_games = fetch_live_games(sport=sport_name)
+            board_was_empty = not live_games
             game, mismatches = match_game(payload, live_games)
 
             if game:
@@ -306,8 +309,13 @@ def match_game_with_retry(payload, max_retries=3):
 
             if attempt < max_retries:
                 reason = "Empty board" if not live_games else "Odds mismatch"
-                print(f"⚠️ {reason} → refetching (attempt {attempt + 1}/{max_retries})...")
-                time.sleep(0.5)
+                # Empty-board outages last minutes, not milliseconds (07-15:
+                # 5+ min of Data:null) — back off harder on them so the retry
+                # window actually spans a recovery instead of burning all
+                # attempts inside one second.
+                delay = (0.5 if attempt == 1 else 1.5) if not live_games else 0.5
+                print(f"⚠️ {reason} → refetching in {delay}s (attempt {attempt + 1}/{max_retries})...")
+                time.sleep(delay)
 
         except RuntimeError as e:
             err = str(e)
@@ -321,6 +329,33 @@ def match_game_with_retry(payload, max_retries=3):
                 if attempt < max_retries:
                     relogin()
                     time.sleep(2)
+
+    if board_was_empty:
+        # A board that stays empty across all retries has been a session-state
+        # symptom, not a real empty offering (07-15: WNBA returned Data:null
+        # for 5+ min while health checks passed, and recovered right after a
+        # soft relogin). This path otherwise guarantees a miss, so spend one
+        # relogin (~2-5s) on a final look before declaring no_game.
+        print("🔄 Board still empty after all retries — soft relogin + final match attempt")
+        report_log.emit("slow_step", kind="empty_board_relogin",
+                        match_id=payload.get("match_id"), sport=sport_name)
+        try:
+            relogin()
+            time.sleep(0.5)
+            live_games = fetch_live_games(sport=sport_name)
+            game, mismatches = match_game(payload, live_games)
+            if game:
+                print("✅ Game matched after empty-board relogin")
+                return game, None, max_retries + 1
+            last_mismatch = mismatches
+            board_was_empty = not live_games
+        except Exception as e:
+            print(f"❌ Post-relogin fetch failed: {e}")
+        if board_was_empty:
+            # Tag the mismatch so main.py reports reason="empty_board" —
+            # distinguishable in the miss stats from a genuinely absent game.
+            last_mismatch = [{"error": "empty_board", "empty_board": True,
+                              "match_id": payload.get("match_id")}]
 
     if last_game:
         print("⛔ Odds still worse after all retries - bet will NOT be placed")
