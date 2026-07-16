@@ -93,8 +93,19 @@ SPORT_CONFIGS = {
     "UFCMMA": {"sportType": "Mixed Martial Arts", "sportSubType": "UFC", "period": 0},
     # Golf — PGA Matchups market (head-to-head player-vs-player props). Add
     # GOLF and PGA-MATCHUPS as keys so the seeder can use either naming.
-    "GOLF":          {"sportType": "Golf", "sportSubType": "PGA Matchups", "period": 0},
-    "PGA-MATCHUPS":  {"sportType": "Golf", "sportSubType": "PGA Matchups", "period": 0},
+    #
+    # sportSubType is EMPTY on purpose: bone.ag files golf matchups under a
+    # per-tournament subtype (verified live 2026-07-15: The Open head-to-heads
+    # sat under "The Open Championship Tourname" — a 30-char-truncated DGS
+    # label — while "PGA Matchups" returned zero rows, missing an $850 bet
+    # seeded as league FED-EX-500). An empty subType returns ALL golf rows
+    # (superset, verified live incl. the missed GameNum via gameNum filter),
+    # and the matcher keys on GameNum anyway, so over-fetching is harmless.
+    # This also makes the unknown-league full sweep golf-proof: any future
+    # golf league key the seeder invents still reaches these rows.
+    "GOLF":          {"sportType": "Golf", "sportSubType": "", "period": 0},
+    "PGA-MATCHUPS":  {"sportType": "Golf", "sportSubType": "", "period": 0},
+    "FED-EX-500":    {"sportType": "Golf", "sportSubType": "", "period": 0},
     # Tennis — singles main tour. ATP = men, WTA = women. Spread (games),
     # Moneyline, Totals (games). Sub-type labels mirror bone.ag's left-nav UI
     # (TENNIS-ATP / TENNIS-WTA). If sportType="Tennis" turns out wrong, override
