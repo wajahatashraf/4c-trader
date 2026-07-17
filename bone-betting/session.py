@@ -222,7 +222,7 @@ def create_new_driver():
         now_str = datetime.now(_CENTRAL).strftime("%Y-%m-%d %H:%M %Z")
         label = "✅ <b>Re-Login</b>" if is_relogin else "✅ <b>Login</b>"
         send_telegram_message(
-            f"{label} <b>(AM)</b>\n"
+            f"{label} <b>(Bone)</b>\n"
             f"🕐 Time: {now_str}\n"
             f"✅ Session started successfully."
         )

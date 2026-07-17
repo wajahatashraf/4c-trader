@@ -4,11 +4,13 @@
 # ─────────────────────────────────────────────────────────────
 
 import json
+import threading
 import time
+from contextlib import contextmanager
 
 import report_log
 from browser import timed_call_api, refresh_page
-from config import PROCESS_TICKET_URL, ADD_TO_WAGER_URL
+from config import PROCESS_TICKET_URL, ADD_TO_WAGER_URL, MIN_BET_AMOUNT
 from game_matcher import match_game_with_retry
 from odds import (
     normalize_team, extract_line_data, format_odds, odds_within_tolerance,
@@ -172,8 +174,7 @@ def _calculate_to_win(risk_amount, american_odds):
 # ═══════════════════════════════════════════════════════════════
 
 def place_bet(game, bet_to_place, attempt=1, max_attempts=3,
-              start_time=None, is_aggregator_bet=False, retries_attempted=None,
-              suppress_notifications=False):
+              start_time=None, is_aggregator_bet=False, retries_attempted=None):
     """
     Place a bet on Amapola via a single ProcessTicket call.
     """
@@ -556,7 +557,7 @@ def place_bet(game, bet_to_place, attempt=1, max_attempts=3,
             "confirm_response": process_response,
         }
         time_taken = time.time() - start_time if start_time else None
-        if not suppress_notifications:
+        if not _notifications_suppressed():
             send_bet_success_notification(
                 game, bet_to_place, compat_save_response,
                 expected_vs_actual if odds_changed else None,
@@ -580,6 +581,33 @@ def place_bet(game, bet_to_place, attempt=1, max_attempts=3,
 # ═══════════════════════════════════════════════════════════════
 #  PRIVATE HELPERS
 # ═══════════════════════════════════════════════════════════════
+
+# ── Notification suppression (max-wager cascade) ──
+# The cascade probes reduced amounts with inner place_bet() calls whose
+# individual outcomes must not each fire a Telegram message — the cascade
+# sends one summary itself. A suppress_notifications parameter can't cover
+# this: the retry helpers (_relogin_and_retry & co.) re-enter place_bet and
+# every call site would have to thread the flag (2026-07-16 on bone: an
+# inner $1 probe's post-relogin retry sent its own BET FAILED alongside the
+# cascade's summary). Instead the whole synchronous call tree is gated via a
+# thread-local depth counter — thread-local so concurrent bets in other
+# handler threads notify normally, a depth counter so nested cascades
+# unwind correctly.
+_suppress_tls = threading.local()
+
+
+@contextmanager
+def _suppressed_notifications():
+    _suppress_tls.depth = getattr(_suppress_tls, "depth", 0) + 1
+    try:
+        yield
+    finally:
+        _suppress_tls.depth -= 1
+
+
+def _notifications_suppressed():
+    return getattr(_suppress_tls, "depth", 0) > 0
+
 
 def _are_odds_acceptable(expected, actual, is_aggregator):
     if expected is None or actual is None:
@@ -624,9 +652,10 @@ def _fail(game, bet_to_place, error_msg, expected_vs_actual=None,
             report_log.emit("phantom_fill_detected", match_id=game_num,
                             ticket=ticket, error=str(error_msg)[:200])
     time_taken = time.time() - start_time if start_time else None
-    send_bet_failure_notification(game, bet_to_place, error_result, expected_vs_actual,
-                                  time_taken=time_taken, is_aggregator_bet=is_aggregator_bet,
-                                  retries_attempted=retries_attempted)
+    if not _notifications_suppressed():
+        send_bet_failure_notification(game, bet_to_place, error_result, expected_vs_actual,
+                                      time_taken=time_taken, is_aggregator_bet=is_aggregator_bet,
+                                      retries_attempted=retries_attempted)
     return error_result
 
 
@@ -667,12 +696,13 @@ def _handle_already_processed(game, bet_to_place, error_msg, where, sport_name,
             }],
         }
         time_taken = time.time() - start_time if start_time else None
-        send_bet_success_notification(
-            game, bet_to_place, compat_save_response, None, time_taken,
-            is_aggregator_bet=is_aggregator_bet,
-            retries_attempted=retries_attempted,
-            note=f"recovered via pending-wagers check after '{error_msg}'",
-        )
+        if not _notifications_suppressed():
+            send_bet_success_notification(
+                game, bet_to_place, compat_save_response, None, time_taken,
+                is_aggregator_bet=is_aggregator_bet,
+                retries_attempted=retries_attempted,
+                note=f"recovered via pending-wagers check after '{error_msg}'",
+            )
         return {
             "success": True,
             "attempts": attempt,
@@ -798,12 +828,26 @@ def _handle_max_wager_limit_retry(error_msg, game, bet_to_place,
         # same amount would just hit the same error. Bail and let upstream fail.
         return None
 
+    if max_limit < MIN_BET_AMOUNT:
+        # A cap this low means the book has circled the line down to nothing
+        # (observed on bone 2026-07-16: WNBA spread capped at $1.00, where
+        # the $1 probe then failed the book's own $1 to-win minimum — a
+        # guaranteed catch-22 at negative odds). Fail fast instead of
+        # burning probe bets and a relogin on an unbettable line.
+        print(f"🚫 Book cap ${max_limit:,.2f} is under the ${MIN_BET_AMOUNT:g} "
+              f"floor — line effectively off, not retrying")
+        return _fail(game, bet_to_place,
+                     f"Book capped this line at ${max_limit:,.2f} (under the "
+                     f"${MIN_BET_AMOUNT:g} floor) — line effectively off, not retrying",
+                     expected_vs_actual, start_time, is_aggregator_bet,
+                     retries_attempted=retries_attempted)
+
     # Absolute-percentage cascade: each step is 20% less than the parsed cap,
     # not 20% less than the prior step.
     pct_steps = [1.0, 0.8, 0.6, 0.4, 0.2]
-    # Sanity floor — don't attempt sub-dollar amounts; the book will reject
-    # them as "below minimum wager" and produce confusing logs.
-    MIN_RETRY_AMOUNT = 1.0
+    # Steps below the book/config minimum are guaranteed "below minimum
+    # wager" rejections — stop the cascade instead of probing them.
+    MIN_RETRY_AMOUNT = MIN_BET_AMOUNT
 
     print(f"💡 Book max-wager cap is ${max_limit:,.2f} (requested ${original_amount_f:,.2f}) "
           f"— cascading retries at {[int(p*100) for p in pct_steps]}% of cap")
@@ -824,20 +868,21 @@ def _handle_max_wager_limit_retry(error_msg, game, bet_to_place,
               f"({int(pct*100)}% of ${max_limit:,.2f} cap)")
 
         adjusted = dict(bet_to_place, amount=retry_amount)
-        result = place_bet(game, adjusted, attempt=1, max_attempts=3,
-                           start_time=start_time, is_aggregator_bet=is_aggregator_bet,
-                           retries_attempted=retries_attempted,
-                           suppress_notifications=True)
+        with _suppressed_notifications():
+            result = place_bet(game, adjusted, attempt=1, max_attempts=3,
+                               start_time=start_time, is_aggregator_bet=is_aggregator_bet,
+                               retries_attempted=retries_attempted)
 
         if result.get("success"):
             time_taken = time.time() - start_time if start_time else None
-            send_bet_lower_limit_notification(
-                game, bet_to_place, result.get("save_response", {}),
-                original_amount_f, retry_amount, max_limit,
-                expected_vs_actual=expected_vs_actual,
-                time_taken=time_taken,
-                retries_attempted=retries_attempted,
-            )
+            if not _notifications_suppressed():
+                send_bet_lower_limit_notification(
+                    game, bet_to_place, result.get("save_response", {}),
+                    original_amount_f, retry_amount, max_limit,
+                    expected_vs_actual=expected_vs_actual,
+                    time_taken=time_taken,
+                    retries_attempted=retries_attempted,
+                )
             return result
 
         retry_error = result.get("error", "") or ""

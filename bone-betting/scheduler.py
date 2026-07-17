@@ -67,14 +67,14 @@ def _do_start():
         start_ram_monitor()
         now_str = _now_central().strftime("%Y-%m-%d %H:%M %Z")
         send_telegram_message(
-            f"✅ <b>Server STARTED (AM)</b>\n"
+            f"✅ <b>Server STARTED (Bone)</b>\n"
             f"🕘 Time: {now_str}\n"
             f"Ready to accept bets."
         )
         print("✅ Scheduler: server started and Telegram notified.")
     except Exception as e:
         print(f"❌ Scheduler: _do_start error: {e}")
-        send_telegram_message(f"❌ <b>Server START FAILED (AM)</b>\n{str(e)[:300]}")
+        send_telegram_message(f"❌ <b>Server START FAILED (Bone)</b>\n{str(e)[:300]}")
 
 
 def _do_stop():
@@ -97,14 +97,14 @@ def _do_stop():
 
         now_str = _now_central().strftime("%Y-%m-%d %H:%M %Z")
         send_telegram_message(
-            f"🛑 <b>Server STOPPED (AM)</b>\n"
+            f"🛑 <b>Server STOPPED (Bone)</b>\n"
             f"🕒 Time: {now_str}\n"
             f"No bets will be accepted until 9:00 AM Central."
         )
         print("🛑 Scheduler: server stopped and Telegram notified.")
     except Exception as e:
         print(f"❌ Scheduler: _do_stop error: {e}")
-        send_telegram_message(f"❌ <b>Server STOP FAILED (AM)</b>\n{str(e)[:300]}")
+        send_telegram_message(f"❌ <b>Server STOP FAILED (Bone)</b>\n{str(e)[:300]}")
 
 
 # ═══════════════════════════════════════════════════════════════

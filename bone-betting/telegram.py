@@ -98,7 +98,7 @@ def send_bet_success_notification(game, bet_to_place, save_response,
     match_id = game.get("GameNum", "unknown")
 
     tag = "🔆 " if is_aggregator_bet else ""
-    msg = f"🎯 <b>{tag}BET PLACED (AM)</b>\n"
+    msg = f"🎯 <b>{tag}BET PLACED (Bone)</b>\n"
     msg += f"Match ID: {match_id}\n"
     msg += f"Game: {visitor} @ {home}\n"
     msg += f"Bet Type: {bet_type}\n"
@@ -143,7 +143,7 @@ def send_bet_lower_limit_notification(game, original_bet, save_response,
     handicap = original_bet.get("handicap", "")
     match_id = game.get("GameNum", "unknown")
 
-    msg = "🎯 <b>BET PLACED — REDUCED AMOUNT (AM)</b>\n"
+    msg = "🎯 <b>BET PLACED — REDUCED AMOUNT (Bone)</b>\n"
     msg += f"Match ID: {match_id}\n"
     msg += f"Game: {visitor} @ {home}\n"
     msg += f"Bet Type: {bet_type}\n"
@@ -200,7 +200,7 @@ def send_bet_failure_notification(game, bet_to_place, error_details,
     handicap = bet_to_place.get("handicap", "")
     match_id = game.get("GameNum", "unknown")
 
-    msg = "❌ <b>BET FAILED (AM)</b>\n"
+    msg = "❌ <b>BET FAILED (Bone)</b>\n"
     msg += f"Match ID: {match_id}\n"
     msg += f"Game: {visitor} @ {home}\n"
     msg += f"Bet Type: {bet_type}\n"

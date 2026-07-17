@@ -283,7 +283,7 @@ def _handle_no_game(payload, mismatch, time_taken, retries_attempted=None, req_i
 
         if not payload.get("is_aggregator_bet", False):
             msg = (
-                f"❌ <b>BET FAILED - MISMATCH (AM)</b>\n"
+                f"❌ <b>BET FAILED - MISMATCH (Bone)</b>\n"
                 f"Match ID: {matched_id}\n"
                 f"Game: {matchup}\n"
                 f"Bet Type: {bet_type_str}\n"

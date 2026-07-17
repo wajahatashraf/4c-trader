@@ -41,6 +41,16 @@ OFFERING_URL = "https://bone.ag/sports/Api/Offering.asmx/GetSportOffering"
 ADD_TO_WAGER_URL = "https://bone.ag/sports/Api/Betting.asmx/AddToWager"
 PROCESS_TICKET_URL = "https://bone.ag/sports/Api/Betting.asmx/ProcessTicket"
 
+# ── Bet limits ──
+# Floor for bets worth placing, used by the max-wager retry cascade: a book
+# cap below this means the line is effectively circled off (observed
+# 2026-07-16: WNBA spread capped at $1.00, where the $1 probe then failed
+# bone's own $1 to-win minimum — a guaranteed catch-22 at negative odds).
+# Unlike amapola this is not a confirmed book-wide rejection threshold
+# (that line's minimum was $1 in to-win units), just a "not worth chasing"
+# floor.
+MIN_BET_AMOUNT = float(os.getenv("BONE_MIN_BET_AMOUNT", "10"))
+
 # ── Sport configs for bone.ag GetSportOffering API ──
 # Real bone.ag sportType / sportSubType labels (verified live 2026-05-30).
 # Halves / F5 are NOT separate sub-types — they live as additional rows on
