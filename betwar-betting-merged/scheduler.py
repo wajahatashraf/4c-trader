@@ -1,6 +1,6 @@
 # scheduler.py
 # ─────────────────────────────────────────────────────────────
-# Daily schedule: start at 09:00 Central, stop at 23:00 Central
+# Daily schedule: start at 09:00 Central, stop at 01:00 Central (next day)
 # Sends Telegram notifications on start and stop.
 # ─────────────────────────────────────────────────────────────
 
@@ -15,7 +15,7 @@ from telegram import send_telegram_message
 CENTRAL = pytz.timezone("America/Chicago")
 
 START_HOUR = 9   # 09:00 Central
-STOP_HOUR  = 23  # 23:00 Central
+STOP_HOUR  = 1   # 01:00 Central next day (active window wraps midnight; 16h total)
 
 _scheduler_thread = None
 _scheduler_running = False
@@ -30,17 +30,25 @@ def _now_central():
 
 
 def _is_active_hours():
-    """Return True if the current Central time is within [START_HOUR, STOP_HOUR)."""
+    """Return True if the current Central time is within [START_HOUR, STOP_HOUR).
+
+    Handles the wrap-past-midnight case (e.g. 09:00–01:00) by treating the
+    window as the union of [START_HOUR, 24) and [0, STOP_HOUR) when
+    STOP_HOUR <= START_HOUR.
+    """
     h = _now_central().hour
-    return START_HOUR <= h < STOP_HOUR
+    if STOP_HOUR > START_HOUR:
+        return START_HOUR <= h < STOP_HOUR
+    return h >= START_HOUR or h < STOP_HOUR
 
 
 def _seconds_until(target_hour):
     """Seconds from now until the next occurrence of target_hour:00 Central."""
-    from datetime import timedelta
     now = _now_central()
     target = now.replace(hour=target_hour, minute=0, second=0, microsecond=0)
     if target <= now:
+        # already passed today → roll to tomorrow
+        from datetime import timedelta
         target += timedelta(days=1)
     return (target - now).total_seconds()
 
@@ -50,15 +58,15 @@ def _seconds_until(target_hour):
 # ═══════════════════════════════════════════════════════════════
 
 def _do_start():
-    """Start the driver and background scraper."""
+    """Start the driver and health-check monitors."""
+    import session
     from session import create_new_driver
-    from scraper import start_scraper
-    from monitors import start_ram_monitor
+    from monitors import start_health_check, start_ram_monitor
 
     print("⏰ Scheduler: start time reached — launching driver...")
     try:
         create_new_driver()
-        start_scraper()
+        start_health_check()
         start_ram_monitor()
         now_str = _now_central().strftime("%Y-%m-%d %H:%M %Z")
         send_telegram_message(
@@ -73,14 +81,13 @@ def _do_start():
 
 
 def _do_stop():
-    """Stop scraper, close driver, send Telegram notification."""
+    """Stop monitors, close driver, send Telegram notification."""
     import session
-    import scraper
+    from monitors import stop_health_check
 
     print("⏰ Scheduler: stop time reached — shutting down...")
     try:
-        scraper.scraper_running = False
-        print("🛑 Scraper stopped by scheduler.")
+        stop_health_check()
 
         if session.driver is not None:
             try:
@@ -118,10 +125,13 @@ def _scheduler_loop():
         _do_start()
 
     while _scheduler_running:
+        now_h = _now_central().hour
+
         if _is_active_hours():
             # Currently active → wait until STOP_HOUR
             secs = _seconds_until(STOP_HOUR)
             print(f"📅 Scheduler: active. Stop in {secs/3600:.2f}h (at {STOP_HOUR}:00 Central)")
+            # Sleep in small increments so we can break early if stopped
             _interruptible_sleep(secs)
             if not _scheduler_running:
                 break

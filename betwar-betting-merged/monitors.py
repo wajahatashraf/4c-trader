@@ -1,18 +1,119 @@
 # monitors.py
 # ─────────────────────────────────────────────────────────────
-# Background RAM monitor thread
-# (Health check removed — see scraper.py for background work)
+# Background health check + RAM monitor threads
 # ─────────────────────────────────────────────────────────────
 
+import json
 import os
 import threading
 import time
-
 import psutil
-
-from config import RAM_CHECK_INTERVAL, RAM_CRITICAL
-from session import kill_zombie_chromes
+from browser import timed_call_api_get
+from config import HEALTH_CHECK_INTERVAL, RAM_CHECK_INTERVAL, RAM_CRITICAL
+from session import lock, _safe_relogin, kill_zombie_chromes
 from telegram import send_telegram_message
+
+
+# ═══════════════════════════════════════════════════════════════
+#  HEALTH CHECK
+# ═══════════════════════════════════════════════════════════════
+
+health_check_running = False
+last_health_check_time = None
+last_health_check_status = None
+
+
+def session_health_check_loop():
+    global health_check_running, last_health_check_time, last_health_check_status
+    import session  # read current state
+
+    health_check_running = True
+    consecutive_failures = 0
+    print("🔄 Background session health check started (Betwar)")
+    time.sleep(15)
+
+    while health_check_running:
+        needs_relogin = False
+        relogin_reason = ""
+
+        try:
+            if session.relogin_in_progress or session.bet_in_progress:
+                time.sleep(HEALTH_CHECK_INTERVAL)
+                continue
+
+            with lock:
+                if session.driver is None:
+                    needs_relogin = True
+                    relogin_reason = "no driver"
+                else:
+                    try:
+                        balance_url = "/player-api/api/customer/balance"
+                        _, resp, duration = timed_call_api_get(
+                            session.driver, session.current_token, balance_url
+                        )
+                        data = json.loads(resp)
+
+                        if isinstance(data, dict):
+                            last_health_check_time = time.time()
+                            last_health_check_status = "OK"
+                            consecutive_failures = 0
+                            print(f"✅ Health check OK ({duration:.2f}s) - Session alive (Betwar)")
+                        else:
+                            raise RuntimeError("Invalid response format")
+
+                    except RuntimeError as e:
+                        err = str(e)
+                        consecutive_failures += 1
+                        last_health_check_status = f"ERROR: {err}"
+
+                        if "SERVER_500" in err:
+                            if consecutive_failures >= 2:
+                                needs_relogin = True
+                                relogin_reason = err
+                            else:
+                                print(f"⚠️ Health check SERVER_500 (attempt {consecutive_failures}) — will retry")
+                        elif "AUTH_EXPIRED" in err or "CONNECTION_ERROR" in err:
+                            needs_relogin = True
+                            relogin_reason = err
+                        else:
+                            print(f"⚠️ Health check error: {err}")
+
+                    except Exception as e:
+                        consecutive_failures += 1
+                        last_health_check_status = f"EXCEPTION: {e}"
+                        needs_relogin = True
+                        relogin_reason = str(e)
+
+            if needs_relogin and not session.relogin_in_progress:
+                print(f"⚠️ Health check failed: {relogin_reason} → Proactive relogin (Betwar)")
+                try:
+                    _safe_relogin()
+                    consecutive_failures = 0
+                    last_health_check_status = "RECOVERED"
+                    print("✅ Proactive relogin successful (Betwar)")
+                    time.sleep(5)
+                except Exception as relogin_error:
+                    print(f"❌ Proactive relogin failed: {relogin_error}")
+                    last_health_check_status = f"RELOGIN_FAILED: {relogin_error}"
+
+        except Exception as e:
+            print(f"❌ Health check loop error: {e}")
+            last_health_check_status = f"LOOP_ERROR: {e}"
+
+        time.sleep(HEALTH_CHECK_INTERVAL)
+
+
+def start_health_check():
+    global health_check_running
+    if health_check_running:
+        return
+    threading.Thread(target=session_health_check_loop, daemon=True).start()
+    print("🚀 Background health check thread started (Betwar)")
+
+
+def stop_health_check():
+    global health_check_running
+    health_check_running = False
 
 
 # ═══════════════════════════════════════════════════════════════
@@ -47,7 +148,7 @@ def ram_monitor_loop():
 
                 try:
                     send_telegram_message(
-                        f"🔴 <b>RAM Critical — Auto Restart </b>\n"
+                        f"🔴 <b>RAM Critical — Auto Restart</b>\n"
                         f"RAM: <b>{used_pct:.1f}%</b> ({used_mb} MB / {total_mb} MB)\n"
                         f"Server is restarting now. Will be back in ~30s."
                     )

@@ -3,49 +3,8 @@
 # All Telegram notification functions
 # ─────────────────────────────────────────────────────────────
 
-import json
-import threading
-import time
-
 import requests
 from config import TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID, FAILED_BET_CHAT_ID
-
-
-# ═══════════════════════════════════════════════════════════════
-#  DEBOUNCE
-# ═══════════════════════════════════════════════════════════════
-#
-# Some events (relogin success, upstream SERVER_500) can fire dozens of
-# times per minute when something is wrong. We don't want to spam Telegram.
-# `send_telegram_debounced(key, message, min_interval=900)` ensures that
-# for a given `key`, at most one message is sent every `min_interval`
-# seconds. Suppressed messages are counted and surfaced in the next
-# allowed message so we don't silently lose visibility.
-
-_DEBOUNCE_LOCK = threading.Lock()
-_DEBOUNCE_LAST_SENT: dict = {}      # key -> last-send monotonic timestamp
-_DEBOUNCE_SUPPRESSED: dict = {}     # key -> count of suppressed messages
-
-
-def send_telegram_debounced(key: str, message: str, min_interval_seconds: int = 900):
-    """Send a Telegram message, but at most once per `min_interval_seconds`
-    for the given `key`. Returns True if the message was actually sent."""
-    now = time.monotonic()
-    with _DEBOUNCE_LOCK:
-        last = _DEBOUNCE_LAST_SENT.get(key, 0.0)
-        elapsed = now - last
-        if last and elapsed < min_interval_seconds:
-            _DEBOUNCE_SUPPRESSED[key] = _DEBOUNCE_SUPPRESSED.get(key, 0) + 1
-            secs_left = int(min_interval_seconds - elapsed)
-            print(f"🔇 Telegram debounced (key={key}, next in {secs_left}s, "
-                  f"suppressed={_DEBOUNCE_SUPPRESSED[key]})")
-            return False
-        suppressed = _DEBOUNCE_SUPPRESSED.pop(key, 0)
-        _DEBOUNCE_LAST_SENT[key] = now
-
-    if suppressed:
-        message = f"{message}\n\n(🔇 {suppressed} similar message(s) suppressed in the last {min_interval_seconds // 60} min)"
-    return send_telegram_message(message)
 
 
 # ═══════════════════════════════════════════════════════════════
@@ -121,59 +80,30 @@ def _fmt_odds(odds):
 
 
 def _get_team_names(game):
-    """Get (visitor_name, home_name) from a game object."""
-    sides = game.get("sides", [])
-    if not sides:
-        return "", ""
-    visitor = min(sides, key=lambda x: int(x.get("rotation", 0)))
-    home = max(sides, key=lambda x: int(x.get("rotation", 0)))
-    return visitor.get("name", ""), home.get("name", "")
+    """Get (visitor, home) team names from a game object."""
+    ts = game.get("ts", [])
+    visitor = ts[0].get("n", "") if len(ts) > 0 else ""
+    home = ts[1].get("n", "") if len(ts) > 1 else ""
+    return visitor, home
 
 
-def _format_bet_description(game, bet_to_place):
-    """Format bet description with only relevant data per bet type."""
-    sides = game["sides"]
-    visitor = min(sides, key=lambda x: int(x["rotation"]))
-    home = max(sides, key=lambda x: int(x["rotation"]))
-
+def send_bet_success_notification(game, bet_to_place, save_response,
+                                  expected_vs_actual=None, time_taken=None,
+                                  is_aggregator_bet=False, retries_attempted=None):
+    visitor, home = _get_team_names(game)
     bet_type = bet_to_place.get("type", "").upper()
-    team = bet_to_place.get("team", "").lower()
+    team = bet_to_place.get("team", "")
     amount = bet_to_place.get("amount", 0)
     odds = _fmt_odds(bet_to_place.get("odds"))
     handicap = bet_to_place.get("handicap", "")
+    match_id = game.get("gn", "unknown")
 
-    visitor_name = visitor.get("name", "")
-    home_name = home.get("name", "")
-    matchup = f"{visitor_name} @ {home_name}"
-    match_id = game.get("matchId", "unknown")
-
-    if bet_type == "SPREAD":
-        team_label = "visitor" if team == "visitor" else "home"
-        bet_info = f"{team_label} {handicap} {odds} ${amount}"
-    elif bet_type == "TOTAL":
-        team_label = team  # "over" or "under"
-        bet_info = f"{team_label} {handicap} {odds} ${amount}"
-    elif bet_type == "MONEYLINE":
-        team_label = "visitor" if team == "visitor" else "home"
-        bet_info = f"{team_label} {odds} ${amount}"
-    else:
-        bet_info = f"{team} {handicap} {odds} ${amount}" if handicap else f"{team} {odds} ${amount}"
-
-    return bet_type, bet_info, matchup, match_id
-
-
-def send_bet_success_notification(game, bet_to_place, response_data,
-                                  expected_vs_actual=None, time_taken=None,
-                                  is_aggregator_bet=False):
-    """Send notification when bet is successfully placed."""
-    bet_type, bet_info, matchup, match_id = _format_bet_description(game, bet_to_place)
-
-    aggregator_tag = "🔆" if is_aggregator_bet else ""
-    msg = f"🎯 <b>{aggregator_tag}BET PLACED (Betwar)</b>\n"
+    tag = "🔆 " if is_aggregator_bet else ""
+    msg = f"🎯 <b>{tag}BET PLACED (Betwar)</b>\n"
     msg += f"Match ID: {match_id}\n"
-    msg += f"Game: {matchup}\n"
+    msg += f"Game: {visitor} @ {home}\n"
     msg += f"Bet Type: {bet_type}\n"
-    msg += f"Bet: {bet_info}\n"
+    msg += f"Bet: {team} {handicap} {odds} ${amount}\n"
 
     if expected_vs_actual:
         msg += (
@@ -181,120 +111,181 @@ def send_bet_success_notification(game, bet_to_place, response_data,
             f"New Odds: {_fmt_odds(expected_vs_actual.get('actual_odds'))}\n"
         )
 
+    ticket = save_response.get("TicketNumber")
+    if ticket:
+        msg += f"🎫 Ticket: {ticket}\n"
+
+    bets = save_response.get("Bets", [])
+    if bets:
+        msg += f"💰 Risk: ${bets[0].get('Risk', '')} | Win: ${bets[0].get('Win', '')}\n"
+
     if time_taken is not None:
-        msg += f"⏱️ Time: {time_taken:.2f}s"
+        msg += f"⏱️ Time: {time_taken:.2f}s\n"
 
-    # If bet was reduced due to wager limit, show that info
-    wager_limit = bet_to_place.get("_wager_limit")
-    if wager_limit is not None:
-        placed_amount = bet_to_place.get("amount", 0)
-        msg += f"\n⚠️ <b>Wager limit hit:</b> ${wager_limit:.0f} — placed ${placed_amount:.2f} instead"
-
-    # Add balance info if available
-    if "balance" in response_data:
-        balance = response_data.get("balance", {})
-        if isinstance(balance, dict):
-            current_balance = balance.get("current", "N/A")
-            msg += f"\n💰 Balance: ${current_balance}"
+    if retries_attempted is not None:
+        msg += f"🔁 Retried {retries_attempted}x"
 
     send_telegram_message(msg)
 
 
 def send_bet_failure_notification(game, bet_to_place, error_details,
                                   expected_vs_actual=None, time_taken=None,
-                                  is_aggregator_bet=False):
-    """Send notification when bet fails.
-    - Aggregator bets: NO failure notification.
-    - Amount > 500: send to FAILED_BET_CHAT_ID only.
-    - Amount <= 500: send to TELEGRAM_CHAT_ID only.
-    """
+                                  is_aggregator_bet=False, retries_attempted=None):
+    """Aggregator → skip; amount > 500 → failed-bet chat; else main chat."""
     if is_aggregator_bet:
         print("🔆 Aggregator bet failed — skipping failure notification")
         return
 
-    bet_type, bet_info, matchup, match_id = _format_bet_description(game, bet_to_place)
+    visitor, home = _get_team_names(game)
+    bet_type = bet_to_place.get("type", "").upper()
+    team = bet_to_place.get("team", "")
     amount = bet_to_place.get("amount", 0)
+    odds = _fmt_odds(bet_to_place.get("odds"))
+    handicap = bet_to_place.get("handicap", "")
+    match_id = game.get("gn", "unknown")
 
-    msg = "❌ <b>BET FAILED - MISMATCH (Betwar)</b>\n"
+    msg = "❌ <b>BET FAILED (Betwar)</b>\n"
     msg += f"Match ID: {match_id}\n"
-    msg += f"Game: {matchup}\n"
+    msg += f"Game: {visitor} @ {home}\n"
     msg += f"Bet Type: {bet_type}\n"
-    msg += f"Bet: {bet_info}\n"
+    msg += f"Bet: {team} {handicap} {odds} ${amount}\n"
 
     if time_taken is not None:
         msg += f"⏱️ Time: {time_taken:.2f}s\n"
 
     if expected_vs_actual:
         msg += (
-            f"\n📊 <b>Mismatch:</b>\n"
-            f"Old Handicap: {expected_vs_actual.get('expected_handicap')} | "
+            f"\n📊 Old Hcap: {expected_vs_actual.get('expected_handicap')} | "
             f"Old Odds: {_fmt_odds(expected_vs_actual.get('expected_odds'))} | "
-            f"New Handicap: {expected_vs_actual.get('actual_handicap')} | "
+            f"New Hcap: {expected_vs_actual.get('actual_handicap')} | "
             f"New Odds: {_fmt_odds(expected_vs_actual.get('actual_odds'))}"
         )
 
-    # Append API response if available
-    api_response = error_details.get("response") if isinstance(error_details, dict) else None
-    if api_response:
-        msg += "\n\n🔁 <b>API Response:</b>\n"
-        try:
-            msg += json.dumps(api_response, indent=2)
-        except Exception:
-            msg += str(api_response)
+    err_msg = error_details.get("error", "") if isinstance(error_details, dict) else str(error_details)
+    if err_msg:
+        msg += f"\n⚠️ {err_msg[:200]}"
+
+    if retries_attempted is not None:
+        msg += f"\n🔁 Retried {retries_attempted}x"
 
     route_notification(msg, amount)
 
 
-def send_no_game_notification(payload, mismatch_data, time_taken=None):
-    """Send notification when game cannot be matched.
-    - Aggregator bets: NO notification.
-    - Amount > 500: send to FAILED_BET_CHAT_ID only.
-    - Amount <= 500: send to TELEGRAM_CHAT_ID only.
-    """
+def send_no_game_notification(payload, mismatch_data, time_taken=None,
+                              retries_attempted=None):
+    """Aggregator → skip; amount > 500 → failed-bet chat; else main chat."""
     if payload.get("is_aggregator_bet", False):
         print("🔆 Aggregator bet — no game found, skipping notification")
         return
 
     match_id = payload.get("match_id", "unknown")
     bet_to_place = payload.get("bet_to_place", {})
-    rotation = payload.get("rotation") or bet_to_place.get("rotation")
-
-    bet_type = bet_to_place.get("type", "").upper()
-    team = bet_to_place.get("team", "")
-    amount = bet_to_place.get("amount", 0)
-    odds = _fmt_odds(bet_to_place.get("odds") or bet_to_place.get("oddds", ""))
-    handicap = bet_to_place.get("handicap", "")
-
     team_names = payload.get("team_names", "Unknown Teams")
-    if not team_names or team_names == "Unknown Teams":
-        if mismatch_data and len(mismatch_data) > 0:
-            first_match = mismatch_data[0]
-            if "teams" in first_match:
-                team_names = " @ ".join(first_match["teams"])
+    amount = bet_to_place.get("amount", 0)
 
     msg = f"⚠️ <b>NO MATCH FOUND (Betwar)</b>\n"
     msg += f"Match ID: {match_id}\n"
-    if rotation is not None:
-        msg += f"Rotation: {rotation}\n"
     msg += f"Game: {team_names}\n"
-
-    if bet_type == "SPREAD":
-        msg += f"Bet Type: SPREAD\n"
-        msg += f"Bet: {team} {handicap} {odds} ${amount}"
-    elif bet_type == "TOTAL":
-        msg += f"Bet Type: TOTAL\n"
-        msg += f"Bet: {team} {handicap} {odds} ${amount}"
-    elif bet_type == "MONEYLINE":
-        msg += f"Bet Type: MONEYLINE\n"
-        msg += f"Bet: {team} {odds} ${amount}"
-    else:
-        msg += f"Bet Type: {bet_type}\n"
-        msg += f"Bet: {team}"
-        if handicap:
-            msg += f" {handicap}"
-        msg += f" {odds} ${amount}"
+    msg += (
+        f"Bet: {bet_to_place.get('team', '')} "
+        f"{bet_to_place.get('handicap', '')} "
+        f"{_fmt_odds(bet_to_place.get('odds'))} ${amount}"
+    )
 
     if time_taken is not None:
         msg += f"\n⏱️ Time: {time_taken:.2f}s"
 
+    if retries_attempted is not None:
+        reason = _extract_mismatch_reason(mismatch_data)
+        if reason:
+            msg += f"\n🔁 Retried {retries_attempted}x — {reason}"
+        else:
+            msg += f"\n🔁 Retried {retries_attempted}x"
+
     route_notification(msg, amount)
+
+
+def send_amount_adjusted_notification(game, original_amount, retry_amount):
+    visitor, home = _get_team_names(game)
+    msg = (
+        f"🔄 <b>AMOUNT ADJUSTED (Betwar)</b>\n"
+        f"Match ID: {game.get('gn', 'unknown')}\n"
+        f"Game: {visitor} @ {home}\n"
+        f"Original Amount: <s>${original_amount}</s> → Min Wager: <b>${retry_amount}</b>\n"
+        f"ℹ️ Bet was below minimum wager (${retry_amount}), automatically adjusted to ${retry_amount}"
+    )
+    send_telegram_message(msg)
+
+
+def send_bet_lower_limit_notification(game, bet_to_place, save_response,
+                                      original_amount, placed_amount, max_limit,
+                                      expected_vs_actual=None, time_taken=None,
+                                      retries_attempted=None):
+    """Send notification when bet was placed at a lower amount due to account limit."""
+    visitor, home = _get_team_names(game)
+    bet_type = bet_to_place.get("type", "").upper()
+    team = bet_to_place.get("team", "")
+    odds = _fmt_odds(bet_to_place.get("odds"))
+    handicap = bet_to_place.get("handicap", "")
+    match_id = game.get("gn", "unknown")
+
+    msg = f"⚠️ <b>Bet made lower limit (Betwar)</b>\n"
+    msg += f"Match ID: {match_id}\n"
+    msg += f"Game: {visitor} @ {home}\n"
+    msg += f"Bet Type: {bet_type}\n"
+    msg += f"Bet: {team} {handicap} {odds} <s>${original_amount}</s>\n"
+
+    if expected_vs_actual:
+        msg += (
+            f"📊 Old Hcap: {expected_vs_actual.get('expected_handicap')} | "
+            f"Old Odds: {_fmt_odds(expected_vs_actual.get('expected_odds'))} | "
+            f"New Hcap: {expected_vs_actual.get('actual_handicap')} | "
+            f"New Odds: {_fmt_odds(expected_vs_actual.get('actual_odds'))}\n"
+        )
+
+    msg += f"max wager limit is {int(max_limit)} place the bet with {int(placed_amount)}\n"
+
+    ticket = save_response.get("TicketNumber")
+    if ticket:
+        msg += f"🎫 Ticket: {ticket}\n"
+
+    bets = save_response.get("Bets", [])
+    if bets:
+        msg += f"💰 Risk: ${bets[0].get('Risk', '')} | Win: ${bets[0].get('Win', '')}\n"
+
+    if time_taken is not None:
+        msg += f"⏱️ Time: {time_taken:.2f}s\n"
+
+    if retries_attempted is not None:
+        msg += f"🔁 Retried {retries_attempted}x"
+
+    # A reduced bet where we placed far less than intended means most of the
+    # action got missed. If the shortfall (intended − placed) tops $1,000, flag
+    # it in the dedicated missed/failed-bet chat so the desk sees the gap.
+    try:
+        shortfall = float(original_amount) - float(placed_amount)
+    except (TypeError, ValueError):
+        shortfall = 0
+    if shortfall > 1000:
+        send_failed_bet_message(msg)
+    else:
+        send_telegram_message(msg)
+
+
+def _extract_mismatch_reason(mismatch_data):
+    """Pull the actual API reason from mismatch data."""
+    if not mismatch_data:
+        return ""
+    for m in mismatch_data:
+        if not isinstance(m, dict):
+            continue
+        if m.get("error"):
+            return str(m["error"])
+        parts = []
+        if "expected_odds" in m and "actual_odds" in m:
+            parts.append(f"Odds: {_fmt_odds(m.get('expected_odds'))} → {_fmt_odds(m.get('actual_odds'))}")
+        if "expected_handicap" in m and "actual_handicap" in m:
+            parts.append(f"Hcap: {m.get('expected_handicap')} → {m.get('actual_handicap')}")
+        if parts:
+            return " | ".join(parts)
+    return ""

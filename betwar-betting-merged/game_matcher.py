@@ -7,9 +7,50 @@ import json
 import time
 
 from browser import timed_call_api
-from config import LINES_URL, SPORT_VALUES, SPORT_ALIASES
-from odds import format_odds, odds_within_tolerance, extract_line_data
-from session import lock, relogin, create_new_driver, get_driver_generation
+from config import SCHEDULES_URL, SPORT_IDS, SPORT_ALIASES
+from odds import (
+    normalize_team,
+    get_team_names,
+    extract_line_data,
+    get_all_lines,
+    format_odds,
+    odds_within_tolerance,
+)
+from session import driver, lock, create_new_driver, relogin
+
+
+# ═══════════════════════════════════════════════════════════════
+#  PARSE SCHEDULES RESPONSE
+# ═══════════════════════════════════════════════════════════════
+
+def parse_schedules_response(resp_text):
+    """Parse schedules API response → {game_id: game_object}."""
+    live_games = {}
+    data = json.loads(resp_text)
+
+    if not isinstance(data, list) or len(data) == 0:
+        print(f"⚠️ Unexpected response type: {type(data)}, content: {str(data)[:200]}")
+        return live_games
+
+    for sport_block in data:
+        sc = sport_block.get("sc", {})
+        league = sc.get("l", "unknown")
+        schl_list = sc.get("schl", [])
+
+        if not schl_list:
+            print(f"   ⚠️ No schedules in block (league: {league})")
+            print(f"   Keys in sc: {list(sc.keys())[:10]}")
+            continue
+
+        for schedule in schl_list:
+            for game in schedule.get("g", []):
+                game_id = game.get("gn")
+                if game_id is not None:
+                    live_games[game_id] = game
+
+        print(f"   📋 League: {league}, schedules: {len(schl_list)}, games extracted: {len(live_games)}")
+
+    return live_games
 
 
 # ═══════════════════════════════════════════════════════════════
@@ -17,11 +58,7 @@ from session import lock, relogin, create_new_driver, get_driver_generation
 # ═══════════════════════════════════════════════════════════════
 
 def fetch_live_games(sport=None):
-    """
-    Fetch fresh game data in real-time.
-    If sport is provided, only fetch that sport. Otherwise fetch all sports.
-    Returns a dict of {match_id: game_data}
-    """
+    """Fetch fresh game data → {game_id: game_data}."""
     import session  # import module to read current driver/token
 
     with lock:
@@ -30,55 +67,45 @@ def fetch_live_games(sport=None):
 
         live_games = {}
 
-        # Resolve sport aliases (e.g. "NHLS" → ["NHL", "NHL-OT"])
+        # Resolve which sports to fetch
         if sport and sport in SPORT_ALIASES:
             alias_sports = SPORT_ALIASES[sport]
-            sports_to_fetch = {s: SPORT_VALUES[s] for s in alias_sports if s in SPORT_VALUES}
+            sports_to_fetch = {s: SPORT_IDS[s] for s in alias_sports if s in SPORT_IDS}
             print(f"🔀 Sport alias '{sport}' → fetching {list(sports_to_fetch.keys())}")
-        elif sport and sport in SPORT_VALUES:
-            sports_to_fetch = {sport: SPORT_VALUES[sport]}
+        elif sport and sport in SPORT_IDS:
+            sports_to_fetch = {sport: SPORT_IDS[sport]}
         else:
-            sports_to_fetch = SPORT_VALUES
+            sports_to_fetch = SPORT_IDS
 
-        for sport_name, value in sports_to_fetch.items():
-            payload = {
-                "menuItems": [{
-                    "idSport": value,
-                    "token": session.current_token or "",
-                }],
-                "iscontest": False,
-                "wagerTypeInfo": "1",
-                "isRefresh": False,
-                "contestOrderBy": 0,
-                "isContestRelated": False,
-                "specialEvent": None,
-                "getOnlyPeriods": False,
-            }
+        for sport_name, sport_id in sports_to_fetch.items():
+            if isinstance(sport_id, dict):
+                # Custom payload with IdSport + Period (e.g. F5 MLB)
+                payload = [{"IdSport": sport_id["IdSport"], "Period": sport_id.get("Period", 0)}]
+            elif isinstance(sport_id, list):
+                payload = [{"IdSport": sid, "Period": 0} for sid in sport_id]
+            else:
+                payload = [{"IdSport": sport_id, "Period": 0}]
 
             try:
-                _, resp, duration = timed_call_api(session.driver, LINES_URL, payload)
-                print(f"📡 Fetched {sport_name} data in {duration:.2f}s")
+                _, resp, duration = timed_call_api(session.driver, session.current_token, SCHEDULES_URL, payload)
+                print(f"📡 Fetched {sport_name} (IdSport={sport_id}) in {duration:.2f}s (Betwar)")
+                print(f"   Raw response length: {len(resp)} chars, first 200: {resp[:200]}")
 
-                data = json.loads(json.loads(resp)["d"])
-
-                if data.get("token"):
-                    session.current_token = data["token"]
-
-                for item in data.get("lines", []):
-                    if item.get("eventtype") == 2 and item.get("sides"):
-                        live_games[item["matchId"]] = item
+                games = parse_schedules_response(resp)
+                live_games.update(games)
+                print(f"   → {len(games)} games found for {sport_name}")
 
             except RuntimeError as e:
                 err = str(e)
                 if "SERVER_500" in err or "AUTH_EXPIRED" in err:
-                    print(f"❌ Fetch error: {err} — caller will handle retry/relogin")
+                    print(f"❌ Fetch error: {err} - will relogin (Betwar)")
                     raise
                 print(f"⚠️ Error fetching {sport_name}: {err}")
 
             except Exception as e:
                 print(f"❌ Unexpected error fetching {sport_name}: {e}")
 
-        print(f"📊 Fetched {len(live_games)} live games")
+        print(f"📊 Fetched {len(live_games)} total live games (Betwar)")
         return live_games
 
 
@@ -86,64 +113,57 @@ def fetch_live_games(sport=None):
 #  MATCH SINGLE GAME
 # ═══════════════════════════════════════════════════════════════
 
-def _find_game_by_rotation(live_games, rotation):
-    """Scan live games for one whose sides contain the given rotation number."""
-    try:
-        rot_target = int(rotation)
-    except (TypeError, ValueError):
-        return None
-    for g in live_games.values():
-        for side in g.get("sides", []):
-            try:
-                if int(side.get("rotation")) == rot_target:
-                    return g
-            except (TypeError, ValueError):
-                continue
-    return None
-
-
 def match_game(payload, live_games):
     """Match payload to a live game. Returns (game, None) or (None, mismatches)."""
-    print("🔎 Matching payload:", payload)
+    print("🔎 Matching payload (Betwar):", json.dumps(payload)[:200])
 
     match_id = payload.get("match_id")
     bet_to_place = payload.get("bet_to_place", {})
     is_aggregator_bet = payload.get("is_aggregator_bet", False)
 
-    # Rotation fallback — accept from top-level or inside bet_to_place
-    rotation = payload.get("rotation") or bet_to_place.get("rotation")
-
-    game = live_games.get(match_id) if match_id is not None else None
-
-    if not game and rotation is not None:
-        game = _find_game_by_rotation(live_games, rotation)
-        if game:
-            match_id = game.get("matchId", match_id)
-            print(f"🔁 Resolved match via rotation {rotation} → matchId {match_id}")
-
+    game = live_games.get(match_id)
     if not game:
-        if match_id is None and rotation is None:
-            print("❌ Neither match_id nor rotation provided")
-            return None, [{"error": "match_id or rotation required"}]
-        print(f"❌ No game found (match_id={match_id}, rotation={rotation})")
+        print(f"❌ No game found with match_id: {match_id}")
         print(f"   Available match_ids: {list(live_games.keys())[:10]}...")
-        return None, [{
-            "error": f"match_id {match_id} / rotation {rotation} not found in live data",
-            "match_id": match_id,
-            "rotation": rotation,
-        }]
+        return None, [{"error": f"match_id {match_id} not found in live data", "match_id": match_id}]
 
-    sides = game["sides"]
-    v = min(sides, key=lambda x: int(x["rotation"]))
-    h = max(sides, key=lambda x: int(x["rotation"]))
-
+    visitor_name, home_name = get_team_names(game)
     bet_type = bet_to_place.get("type")
-    team = bet_to_place.get("team")
+    team = normalize_team(bet_to_place.get("team"))
     expected_odds = bet_to_place.get("odds")
     expected_handicap = bet_to_place.get("handicap")
 
-    # Get actual values via extract_line_data
-    _, actual_handicap, actual_odds = extract_line_data(game, bet_type, team)
+    if isinstance(expected_odds, str):
+        try:
+            expected_odds = int(expected_odds)
+        except ValueError:
+            pass
+
+    wager_id, actual_handicap, actual_odds = None, None, None
+    all_lines = get_all_lines(game, bet_type, team)
+
+    for w_id, hcap, odds in all_lines:
+        hcap_ok = True if expected_handicap is None else (
+            abs(float(hcap) - float(expected_handicap)) < 0.01
+            if hcap is not None else False
+        )
+        odds_ok = (
+            int(odds) == int(expected_odds)
+            if (expected_odds is not None and odds is not None)
+            else (expected_odds is None)
+        )
+        odds_bet = False
+        if not odds_ok and expected_odds is not None and odds is not None:
+            if not is_aggregator_bet:
+                odds_bet = int(odds) >= int(expected_odds)
+
+        if hcap_ok and (odds_ok or odds_bet):
+            wager_id, actual_handicap, actual_odds = w_id, hcap, odds
+            break
+
+    # If no line matched across all options, fall back to base line for mismatch reporting
+    if wager_id is None:
+        wager_id, actual_handicap, actual_odds = extract_line_data(game, bet_type, team)
 
     handicap_match = True if expected_handicap is None else (
         abs(float(actual_handicap) - float(expected_handicap)) < 0.01
@@ -156,29 +176,28 @@ def match_game(payload, live_games):
     )
     odds_better = False
     if not odds_exact and expected_odds is not None and actual_odds is not None:
-        if is_aggregator_bet:
-            odds_better = False
-        else:
+        if not is_aggregator_bet:
             odds_better = int(actual_odds) >= int(expected_odds)
 
-    print(f"\n🎲 Game matchId: {game['matchId']}")
-    print(f"Visitor: {v['name']} (rot: {v['rotation']})")
-    print(f"Home: {h['name']} (rot: {h['rotation']})")
-    print(f"Bet Type: {bet_type} | Team: {team} | Aggregator: {is_aggregator_bet}")
+    print(f"\n🎲 Game gn: {match_id}")
+    print(f"Visitor: {visitor_name}")
+    print(f"Home: {home_name}")
+    print(f"Bet Type: {bet_type} | Team: {team} (normalized) | Aggregator: {is_aggregator_bet}")
     print(f"Expected Odds: {format_odds(expected_odds)} | Actual: {format_odds(actual_odds)}")
     print(f"Expected Handicap: {expected_handicap} | Actual: {actual_handicap}")
+    print(f"Wager ID: {wager_id}")
     print(f"Handicap match: {handicap_match} | Odds exact: {odds_exact} | Odds better: {odds_better}")
 
     if handicap_match and (odds_exact or odds_better):
         if odds_better:
             print(f"✅ Odds improved {format_odds(expected_odds)} → {format_odds(actual_odds)} - placing bet")
         else:
-            print("✅ Game matched!")
+            print("✅ Game matched! (Betwar)")
         return game, None
 
     mismatches = [{
         "match_id": match_id,
-        "teams": [v.get("name", ""), h.get("name", "")],
+        "teams": [visitor_name, home_name],
         "expected_odds": expected_odds,
         "actual_odds": actual_odds,
         "expected_handicap": expected_handicap,
@@ -197,52 +216,33 @@ def match_game(payload, live_games):
 # ═══════════════════════════════════════════════════════════════
 
 def match_game_with_retry(payload, max_retries=3):
-    """
-    Fetch fresh data and try to match the game.
-    Retries on odds mismatch (refetch without relogin).
-    Returns immediately if game not found.
-
-    Error handling:
-        - AUTH_EXPIRED → relogin immediately (session is genuinely bad).
-        - SERVER_500 → fast retry on the first occurrence (no relogin),
-          since these are usually transient NullReferenceExceptions on
-          Betwar's side that resolve on their own. If we see a SECOND
-          SERVER_500 in the same bet attempt, fall back to a relogin
-          as a last-ditch attempt before giving up.
-    """
+    """Match game with retries + tolerance check."""
     last_mismatch = None
     last_game = None
-    server_500_count = 0
 
     sport_name = payload.get("bet_to_place", {}).get("sport_name")
     if sport_name:
         sport_name = sport_name.upper()
-        print(f"🏀 Fetching only {sport_name} games")
+        print(f"🏀 Fetching only {sport_name} games (Betwar)")
 
     for attempt in range(1, max_retries + 1):
-        print(f"\n🔍 Match attempt {attempt}/{max_retries} (real-time fetch)")
-
-        # Capture generation before fetch so relogin knows if driver changed
-        gen_before = get_driver_generation()
+        print(f"\n🔍 Match attempt {attempt}/{max_retries} (real-time fetch, Betwar)")
 
         try:
             live_games = fetch_live_games(sport=sport_name)
             game, mismatches = match_game(payload, live_games)
 
             if game:
-                return game, None
+                return game, None, attempt
 
             last_mismatch = mismatches
-
-            # Prefer the match_id that match_game resolved (handles rotation-only payloads)
-            resolved_match_id = (mismatches[0].get("match_id") if mismatches else None) \
-                or payload.get("match_id")
-            if resolved_match_id in live_games:
-                last_game = live_games[resolved_match_id]
+            match_id = payload.get("match_id")
+            if match_id in live_games:
+                last_game = live_games[match_id]
 
             if mismatches and any("not found" in str(m.get("error", "")).lower() for m in mismatches):
                 print("❌ Game doesn't exist - returning immediately (no retries)")
-                return None, last_mismatch
+                return None, last_mismatch, attempt
 
             # Tolerance check on every attempt (skip aggregator)
             is_aggregator_bet = payload.get("is_aggregator_bet", False)
@@ -251,48 +251,31 @@ def match_game_with_retry(payload, max_retries=3):
                 if (
                     m.get("handicap_match", False)
                     and not m.get("odds_better", False)
-                    and odds_within_tolerance(
-                        m.get("actual_odds"), m.get("expected_odds"), tolerance=3
-                    )
+                    and odds_within_tolerance(m.get("actual_odds"), m.get("expected_odds"), tolerance=3)
                 ):
-                    print(
-                        f"⚡ Odds within 3-cent tolerance "
-                        f"({format_odds(m['expected_odds'])} → {format_odds(m['actual_odds'])}) "
-                        f"— accepting new odds and placing bet"
-                    )
-                    return last_game, None
+                    print("⚡ Odds within 3-cent tolerance — accepting")
+                    return last_game, None, attempt
 
             if attempt < max_retries:
-                print(f"⚠️ Odds mismatch → refetching fresh data (attempt {attempt + 1}/{max_retries})...")
+                print(f"⚠️ Odds mismatch → refetching (attempt {attempt + 1}/{max_retries})...")
                 time.sleep(0.5)
 
         except RuntimeError as e:
             err = str(e)
-            if "AUTH_EXPIRED" in err:
-                print(f"⚠️ AUTH_EXPIRED → relogin")
-                relogin(failed_generation=gen_before)
+            if "AUTH_EXPIRED" in err or "SERVER_500" in err:
+                print(f"⚠️ Auth/Server error: {err} → relogin")
+                relogin()
                 time.sleep(2)
-            elif "SERVER_500" in err:
-                server_500_count += 1
-                if server_500_count >= 2:
-                    # Persistent 500 — relogin as a last-ditch effort.
-                    print(f"⚠️ SERVER_500 persisting ({server_500_count}x) → relogin before retry")
-                    relogin(failed_generation=gen_before)
-                    time.sleep(2)
-                else:
-                    # Single transient 500 — quick retry without burning a relogin.
-                    print(f"⚠️ SERVER_500 (count={server_500_count}) → quick retry (no relogin)")
-                    time.sleep(1)
             else:
                 print(f"❌ Fetch error: {err}")
                 last_mismatch = [{"error": str(e)}]
                 if attempt < max_retries:
-                    relogin(failed_generation=gen_before)
+                    relogin()
                     time.sleep(2)
 
     if last_game:
         print("⛔ Odds still worse after all retries - bet will NOT be placed")
-        return None, last_mismatch
+    else:
+        print("⛔ Match failed after retries - game not found")
 
-    print("⛔ Match failed after retries - game not found")
-    return None, last_mismatch
+    return None, last_mismatch, max_retries

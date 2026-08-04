@@ -46,7 +46,6 @@ COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
 # Copy application files
-COPY api_sender.py .
 COPY bet_placer.py .
 COPY browser.py .
 COPY config.py .
@@ -54,12 +53,11 @@ COPY game_matcher.py .
 COPY main.py .
 COPY monitors.py .
 COPY odds.py .
-COPY scraper.py .
-COPY scraper_helper.py .
 COPY session.py .
-COPY state_manager.py .
 COPY telegram.py .
 COPY scheduler.py .
+COPY report_log.py .
+
 # Expose port
 EXPOSE 5010
 
