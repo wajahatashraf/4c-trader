@@ -76,6 +76,54 @@ SPORT_CONFIGS = {
     # Hockey
     "NHL": {"sportType": "Hockey", "sportSubType": "NHL", "period": 0},
     "NHL-SERIES": {"sportType": "Hockey", "sportSubType": "Series", "period": 0},
+    # Football — NFL preseason, regular-season NFL and NCAAF, plus their 1H
+    # derivatives. APEX multiplexes all of them onto one Sport=Football bucket
+    # that LineController splits by rotation + game date, and the layoff
+    # arrives with sport_name = the 4casters league code. Every one of these
+    # keys must exist: a league code that is missing here falls through to the
+    # full sweep, finds no football row, fails NO MATCH, and the seeder
+    # responds by cancelling bone's whole book on that game — so the first
+    # fill rides unhedged. Partial coverage just moves the gap to the next
+    # season boundary.
+    #
+    # sportSubType is EMPTY for the same reason as golf below: bone's real
+    # football labels have never been observed. "NFL" and "College Football"
+    # (by analogy with the verified "College Basketball" NCAAB entry) are the
+    # obvious guesses, and the WORLD-CUP entry is the standing proof that the
+    # obvious guess is not safe — "World Cup" returned zero rows and every WC
+    # bet came back NO MATCH until it was verified live as "Fifa World Cup".
+    # An empty sub-type returns the whole sportType as a superset (verified
+    # live 2026-08-14 on this account: Tennis + "" → 72 rows spanning both ATP
+    # and WTA), so this config only has to be right about sportType.
+    #
+    # Cost of the superset: NFL and NCAAF rows share one candidate pool, and
+    # football rotation numbers do collide across those leagues. That is only
+    # reachable through find_game_by_rotation, the fallback used when the
+    # payload carries no bone GameNum — APEX always sends one as
+    # userReference.mid, and the rotation path has not fired once in 7 days of
+    # logs. A wrong sub-type label, by contrast, breaks every football bet.
+    #
+    # ⚠️ sportType "Football" is itself UNVERIFIED — bone.ag has carried no
+    # football board at all since this was written (2026-08-14: Football, and
+    # every variant of it, returns 0 rows while Tennis/Golf/UFC return rows),
+    # so it could not be confirmed either way. The moment bone posts a football
+    # board, confirm it and pin the real sub-types if we want narrower pools:
+    #   /api/debug-offering?sportType=Football&sportSubType=
+    # Empty → try "American Football" / "Pro Football" / whatever the site's
+    # own GetSportOffering payload uses, and correct it here (or via the
+    # SPORT_CONFIGS_BONE env override on the VM, no rebuild).
+    "NFL-PRESEASON":    {"sportType": "Football", "sportSubType": "", "period": 0},
+    "NFL":              {"sportType": "Football", "sportSubType": "", "period": 0},
+    "NCAAF":            {"sportType": "Football", "sportSubType": "", "period": 0},
+    "NCAAF-EXTRAS":     {"sportType": "Football", "sportSubType": "", "period": 0},
+    # 1st-half football (period 1), same shape as 1H-NBA above: bone files
+    # halves as extra rows on the parent with PeriodNumber=1, so we point at
+    # the same offering and let _filter_by_period do the rest. These add no
+    # extra API calls — fetch_live_games de-dupes on (sportType, sportSubType),
+    # so all seven keys here resolve to a single GetSportOffering row.
+    "1H-NFL-PRESEASON": {"sportType": "Football", "sportSubType": "", "period": 1},
+    "1H-NFL":           {"sportType": "Football", "sportSubType": "", "period": 1},
+    "1H-NCAAF":         {"sportType": "Football", "sportSubType": "", "period": 1},
     # Soccer (3-way; we don't actually emit soccer ML right now, but the
     # subtype labels are right for spreads/totals).
     "CHAMPIONS-LEAGUE": {
