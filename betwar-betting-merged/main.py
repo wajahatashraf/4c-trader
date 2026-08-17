@@ -10,9 +10,13 @@ import report_log
 import session
 from bet_placer import place_bet
 from game_matcher import match_game_with_retry
+# The star import binds a COPY of monitors' globals at import time, so the
+# health-status endpoints must read them through the module handle — otherwise
+# they report the boot-time values forever (health_check_running always False).
+import monitors
 from monitors import *
 from game_matcher import fetch_live_games
-from odds import format_odds
+from odds import format_odds, get_team_names
 from session import create_new_driver
 from telegram import *
 from config import HEALTH_CHECK_INTERVAL
@@ -139,10 +143,10 @@ def api_place_bet():
                         odds_different = True
                         new_odds = int(actual_odds)
 
-        # Betwar game objects use a different shape than bone — try common keys then fall back.
-        team1 = game.get("Team1ID") or game.get("t1n") or game.get("visitor") or ""
-        team2 = game.get("Team2ID") or game.get("t2n") or game.get("home") or ""
-        matchup = f"{team1} @ {team2}".strip(" @")
+        # Team names live in ts[0]/ts[1] on this platform (bone's Team1ID/t1n/visitor
+        # keys never exist here, which left `matchup` empty in every report_log event).
+        visitor_name, home_name = get_team_names(game)
+        matchup = f"{visitor_name} @ {home_name}".strip(" @")
         match_id_out = game.get("GameNum") or game.get("gn") or payload.get("match_id")
 
         if result.get("success"):
@@ -399,9 +403,9 @@ def api_debug_schedules():
 def api_health_status():
     now_str = _now_central().strftime("%H:%M %Z")
     return jsonify({
-        "health_check_running": health_check_running,
-        "last_check_time": last_health_check_time,
-        "last_check_status": last_health_check_status,
+        "health_check_running": monitors.health_check_running,
+        "last_check_time": monitors.last_health_check_time,
+        "last_check_status": monitors.last_health_check_status,
         "check_interval_seconds": HEALTH_CHECK_INTERVAL,
         "driver_alive": session.driver is not None,
         "token_exists": session.current_token is not None,
@@ -418,7 +422,7 @@ def home():
         "status": "ok",
         "message": "Betwar Server ✅",
         "token_exists": session.current_token is not None,
-        "health_check_running": health_check_running,
+        "health_check_running": monitors.health_check_running,
         "health_check_interval": f"{HEALTH_CHECK_INTERVAL}s",
         "active_hours": f"{START_HOUR:02d}:00–{STOP_HOUR:02d}:00 Central",
         "server_active": _is_active_hours(),
