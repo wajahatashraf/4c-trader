@@ -15,6 +15,8 @@ from game_matcher import match_game_with_retry
 # they report the boot-time values forever (health_check_running always False).
 import monitors
 from monitors import *
+import odds_publisher
+from config import ODDS_PUBLISHER_ENABLED
 from game_matcher import fetch_live_games
 from odds import format_odds, get_team_names
 from session import create_new_driver
@@ -415,6 +417,18 @@ def api_health_status():
     })
 
 
+@app.route("/api/odds-status", methods=["GET"])
+def api_odds_status():
+    """
+    Publisher health: is the odds creator actually posting to saveLine?
+
+    `total_posted` climbing is the single check that the BETWAR odds pipeline
+    is alive; a stale `last_poll_age_s` with a live driver means the loop is
+    wedged.
+    """
+    return jsonify(odds_publisher.status())
+
+
 @app.route("/", methods=["GET"])
 def home():
     now_str = _now_central().strftime("%H:%M %Z")
@@ -440,4 +454,11 @@ if __name__ == "__main__":
     start_scheduler()
     # RAM monitor runs independently of active hours
     start_ram_monitor()
+    # Odds creator: publishes BETWAR lines to core-api saveLine. It idles
+    # whenever the scheduler has parked the driver, so starting it here is
+    # safe regardless of the hour.
+    if ODDS_PUBLISHER_ENABLED:
+        odds_publisher.start_odds_publisher()
+    else:
+        print("⏸️ Odds publisher disabled (ODDS_PUBLISHER_ENABLED=false)")
     app.run(host="0.0.0.0", port=5010)
