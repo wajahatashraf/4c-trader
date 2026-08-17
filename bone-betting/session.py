@@ -180,15 +180,9 @@ def soft_relogin():
         print(f"✅ Soft relogin succeeded in {dur:.2f}s — token refreshed: {token[:30]}...")
         log_token_claims(token, where="soft-relogin")
 
-        try:
-            now_str = datetime.now(_CENTRAL).strftime("%Y-%m-%d %H:%M %Z")
-            send_telegram_message(
-                f"✅ <b>Re-Login (soft)</b> <b>(Bone)</b>\n"
-                f"🕐 Time: {now_str}\n"
-                f"⚡ Recovery: {dur:.2f}s (reused Chrome)"
-            )
-        except Exception as e:
-            print(f"⚠️ Soft re-login Telegram notification failed: {e}")
+        # No Telegram notification here — a successful soft relogin is routine
+        # and the chat notice was just noise. Failures still surface via the
+        # hard-relogin path below.
 
         return token
 
