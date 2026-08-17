@@ -82,7 +82,16 @@ def fetch_live_games(sport=None):
                 # Custom payload with IdSport + Period (e.g. F5 MLB)
                 payload = [{"IdSport": sport_id["IdSport"], "Period": sport_id.get("Period", 0)}]
             elif isinstance(sport_id, list):
-                payload = [{"IdSport": sid, "Period": 0} for sid in sport_id]
+                # One call covering several boards. Entries are bare IdSports
+                # (full game) or {IdSport, Period} dicts — the schedules API
+                # answers with one sport block per entry, so periods can be
+                # mixed in the same call. Without the dict branch the football
+                # 1H- entries would serialize as {"IdSport": {...}, "Period": 0}.
+                payload = [
+                    {"IdSport": sid["IdSport"], "Period": sid.get("Period", 0)}
+                    if isinstance(sid, dict) else {"IdSport": sid, "Period": 0}
+                    for sid in sport_id
+                ]
             else:
                 payload = [{"IdSport": sport_id, "Period": 0}]
 
