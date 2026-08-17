@@ -325,3 +325,77 @@ def test_parked_boards_keep_their_verified_labels():
     assert set(ODDS_BOARDS_PARKED.values()) == {"NHL", "NCAAB"}
     assert sorted(b for b, s in ODDS_BOARDS_PARKED.items() if s == "NHL") == [339, 527]
     assert sorted(b for b, s in ODDS_BOARDS_PARKED.items() if s == "NCAAB") == [39, 41, 368, 372]
+
+
+# ── post-unlock full refresh ──────────────────────────────────
+#
+# The monkey BETWAR seeder unlocks at 09:00 Central. The publisher fires a
+# full re-post just after, so the seeder wakes to a complete fresh set of
+# MarketOdds and reseeds every game at once.
+
+from datetime import date, datetime
+
+import pytz
+
+_CT = pytz.timezone("America/Chicago")
+
+
+def _ct(y, m, d, hh, mm):
+    return _CT.localize(datetime(y, m, d, hh, mm))
+
+
+def test_fires_at_the_configured_time():
+    assert odds_publisher.due_for_unlock_refresh(_ct(2026, 8, 18, 9, 1), None)
+
+
+def test_does_not_fire_before_the_configured_time():
+    """09:00 is when the unlock POST goes out; pushing then races it."""
+    assert not odds_publisher.due_for_unlock_refresh(_ct(2026, 8, 18, 9, 0), None)
+    assert not odds_publisher.due_for_unlock_refresh(_ct(2026, 8, 18, 8, 59), None)
+
+
+def test_fires_only_once_per_day():
+    today = date(2026, 8, 18)
+    assert not odds_publisher.due_for_unlock_refresh(_ct(2026, 8, 18, 9, 2), today)
+    assert not odds_publisher.due_for_unlock_refresh(_ct(2026, 8, 18, 23, 0), today)
+
+
+def test_comes_due_again_the_next_day():
+    assert odds_publisher.due_for_unlock_refresh(
+        _ct(2026, 8, 19, 9, 1), date(2026, 8, 18)
+    )
+
+
+def test_does_not_fire_after_midnight_before_the_next_unlock():
+    """
+    The betting server's window wraps midnight (09:00-01:00), so the publisher
+    is still polling at 00:30 on a new calendar date. That must not be mistaken
+    for the new day's unlock push.
+    """
+    assert not odds_publisher.due_for_unlock_refresh(
+        _ct(2026, 8, 19, 0, 30), date(2026, 8, 18)
+    )
+
+
+def test_still_fires_if_the_driver_came_up_late():
+    """
+    Keyed on the date rather than a timer, so a slow driver start delays the
+    push instead of skipping the day entirely.
+    """
+    assert odds_publisher.due_for_unlock_refresh(_ct(2026, 8, 18, 9, 45), None)
+
+
+def test_disabled_when_unconfigured(monkeypatch):
+    monkeypatch.setattr(odds_publisher, "ODDS_UNLOCK_REFRESH_AT", None)
+    assert not odds_publisher.due_for_unlock_refresh(_ct(2026, 8, 18, 9, 1), None)
+
+
+def test_configured_time_sits_after_the_seeder_unlock():
+    """
+    Guards the whole point: BetWar.seeder.js unlocks on cron "0 0 9 * * *"
+    Central, so this must be strictly later than 09:00 or the push can land
+    while the account is still locked.
+    """
+    hh, mm = odds_publisher.ODDS_UNLOCK_REFRESH_AT
+    assert (hh, mm) > (9, 0), "must be after the 09:00 Central unlock"
+    assert hh == 9 and mm <= 15, "should follow the unlock promptly"

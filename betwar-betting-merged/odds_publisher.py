@@ -33,6 +33,7 @@ from config import (
     ODDS_FULL_REFRESH_INTERVAL,
     ODDS_PERIOD_BOARDS,
     ODDS_POLL_INTERVAL,
+    ODDS_UNLOCK_REFRESH_AT,
     SCHEDULES_URL,
 )
 from lines import build_save_line_data, is_off_the_board, price_signature
@@ -59,6 +60,10 @@ last_poll_posted = 0
 last_poll_error = None
 total_posted = 0
 total_failed = 0
+
+# Central calendar date the post-unlock full re-post last fired on. Module-level
+# so /api/odds-status can report whether today's push has happened.
+_unlock_refresh_fired_on = None
 
 # gn → price signature of the last payload we successfully published. Change
 # detection lives here so an unchanged board costs one schedules call and zero
@@ -331,6 +336,25 @@ def publish_once(force_all=False):
 #  LOOP
 # ═══════════════════════════════════════════════════════════════
 
+def due_for_unlock_refresh(now_ct, last_fired_on):
+    """
+    True when today's post-seeder-unlock full re-post is still owed.
+
+    Fires once per Central calendar day, on the first pass at or after the
+    configured time. Comparing against the DATE (not a timer) is what makes it
+    survive the publisher idling overnight: it simply comes due again the next
+    day, and if the driver is slow to come up the push happens as soon as
+    polling resumes rather than being skipped for the day.
+    """
+    if ODDS_UNLOCK_REFRESH_AT is None:
+        return False
+    if last_fired_on == now_ct.date():
+        return False
+    hour, minute = ODDS_UNLOCK_REFRESH_AT
+    target = now_ct.replace(hour=hour, minute=minute, second=0, microsecond=0)
+    return now_ct >= target
+
+
 def _can_poll():
     """
     True when there is a live session to poll with.
@@ -345,7 +369,7 @@ def _can_poll():
 
 def _loop():
     global publisher_running, last_poll_time, last_poll_games
-    global last_poll_posted, last_poll_error
+    global last_poll_posted, last_poll_error, _unlock_refresh_fired_on
 
     publisher_running = True
     last_full_refresh = 0.0
@@ -371,10 +395,26 @@ def _loop():
                 continue
             idle_logged = False
 
+            from scheduler import _now_central
+
             now = time.time()
-            force_all = (now - last_full_refresh) >= ODDS_FULL_REFRESH_INTERVAL
-            if force_all:
+            now_ct = _now_central()
+
+            # The post-unlock push takes precedence over the periodic one and
+            # also resets the periodic timer, so the seeder never sees two full
+            # re-posts seconds apart.
+            force_all = False
+            if due_for_unlock_refresh(now_ct, _unlock_refresh_fired_on):
+                _unlock_refresh_fired_on = now_ct.date()
                 last_full_refresh = now
+                force_all = True
+                print(
+                    f"🔓 Odds publisher: post-unlock full refresh "
+                    f"({now_ct:%H:%M:%S %Z}) — reseeding every tracked game"
+                )
+            elif (now - last_full_refresh) >= ODDS_FULL_REFRESH_INTERVAL:
+                last_full_refresh = now
+                force_all = True
                 print("♻️ Odds publisher: full refresh pass")
 
             seen, posted, failed = publish_once(force_all=force_all)
@@ -414,6 +454,14 @@ def status():
         "boards": len(ODDS_BOARDS) + len(ODDS_PERIOD_BOARDS),
         "poll_interval_s": ODDS_POLL_INTERVAL,
         "full_refresh_interval_s": ODDS_FULL_REFRESH_INTERVAL,
+        "unlock_refresh_at_ct": (
+            f"{ODDS_UNLOCK_REFRESH_AT[0]:02d}:{ODDS_UNLOCK_REFRESH_AT[1]:02d}"
+            if ODDS_UNLOCK_REFRESH_AT
+            else None
+        ),
+        "unlock_refresh_last_fired": (
+            str(_unlock_refresh_fired_on) if _unlock_refresh_fired_on else None
+        ),
         "tracked_games": tracked,
         "last_poll_time": last_poll_time,
         "last_poll_age_s": round(time.time() - last_poll_time, 1) if last_poll_time else None,

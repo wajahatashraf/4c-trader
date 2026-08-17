@@ -341,3 +341,40 @@ ODDS_POLL_INTERVAL = int(os.getenv("ODDS_POLL_INTERVAL", "1"))
 # core-api caches BETWAR game metadata (match_id, limits) in redis for 24h;
 # this keeps a game whose price never moves from letting that entry lapse.
 ODDS_FULL_REFRESH_INTERVAL = int(os.getenv("ODDS_FULL_REFRESH_INTERVAL", "600"))
+
+# Daily full re-post timed to land JUST AFTER the monkey BETWAR seeder unlocks,
+# so it wakes to a complete, freshly-written set of MarketOdds and reseeds every
+# game at once instead of trickling in as prices happen to move.
+#
+# The seeder unlocks at 09:00 Central (BetWar.seeder.js scheduleLockJobs). This
+# defaults to 09:01 rather than 09:00 on purpose: at exactly 09:00 the unlock
+# POST and this push race, and odds that land a moment before the account is
+# unlocked are wasted. A minute of slack costs nothing and removes the race.
+#
+# This is separate from the wake-from-idle republish. The publisher clears its
+# price-signature cache whenever it idles, so its first pass after the driver
+# comes up already re-posts everything — but that is tied to the BETTING
+# server's active-hours schedule, not the seeder's lock schedule, and the two
+# are independent. This is the one that is pinned to the seeder.
+#
+# Format "HH:MM" Central. Set empty to disable.
+ODDS_UNLOCK_REFRESH_CT = os.getenv("ODDS_UNLOCK_REFRESH_CT", "09:01")
+
+
+def _parse_hhmm(raw):
+    """Parse "HH:MM" into (hour, minute); None if unset or malformed."""
+    if not raw:
+        return None
+    try:
+        hh, mm = str(raw).strip().split(":")
+        hh, mm = int(hh), int(mm)
+    except (TypeError, ValueError):
+        print(f"⚠️ Ignoring malformed ODDS_UNLOCK_REFRESH_CT: {raw!r}")
+        return None
+    if not (0 <= hh <= 23 and 0 <= mm <= 59):
+        print(f"⚠️ Ignoring out-of-range ODDS_UNLOCK_REFRESH_CT: {raw!r}")
+        return None
+    return hh, mm
+
+
+ODDS_UNLOCK_REFRESH_AT = _parse_hhmm(ODDS_UNLOCK_REFRESH_CT)
