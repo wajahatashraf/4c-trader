@@ -179,6 +179,26 @@ class Love23API:
     def leagues(self, route_id: int = 0):
         return self.get("/v1/sports/leagues", params={"route_id": route_id}).json()
 
+    def session_alive(self, timeout: int = 10) -> bool:
+        """Probe whether the book still recognises this session.
+
+        The schedule endpoint returns an empty board for a dead token instead of
+        a 401, so "no games" tells us nothing on its own. This endpoint answers
+        definitively, which keeps us from spending a relogin on a board that is
+        simply empty.
+        """
+        try:
+            resp = self.get("/v1/players/balance", timeout=timeout)
+        except Exception as exc:
+            print(f"[AUTH] Session probe error: {exc}")
+            return False
+
+        if resp.status_code == 200:
+            return True
+
+        print(f"[AUTH] Session probe returned {resp.status_code}")
+        return False
+
     def schedule(self, league_ids: str = "", timeout: int = 20):
         """
         Fetch game schedule for given league IDs (comma-separated).
