@@ -49,10 +49,12 @@ RAM_CHECK_INTERVAL = 300
 EMPTY_THRESHOLD = 10
 SKIP_DURATION = 50
 
-# Empty-schedule handling. A blip is normal; a sustained run means the session is
-# dead. Relogins are expensive (the book allows one session per account), so they
-# are gated behind both a threshold and a cooldown.
-EMPTY_RELOGIN_THRESHOLD = 20
+# Empty-schedule handling. An empty board and a dead session are the SAME wire
+# response from this book, so an empty streak proves nothing on its own. After a
+# sustained streak, ask an endpoint that does answer definitively before spending
+# a relogin: this process shares its account with the betting server, and every
+# extra login there invalidates the other side's session.
+EMPTY_PROBE_SECONDS = 30
 RELOGIN_COOLDOWN = 120
 
 
@@ -286,7 +288,8 @@ def main():
     skip_state = {}
     iteration = 0
     consecutive_errors = 0
-    consecutive_empty = 0
+    empty_since = None
+    last_probe = 0.0
     last_forced_relogin = 0.0
     MAX_CONSECUTIVE_ERRORS = 2
 
@@ -308,19 +311,25 @@ def main():
                 # Empty handling: an empty schedule is almost always a transient
                 # blip, so keep polling at the normal cadence — pausing the whole
                 # loop would take the feed dark and leave downstream holding stale
-                # prices. Only a sustained run of empties means the session is
-                # actually dead; escalate to a relogin at that point.
+                # prices. A long streak is ambiguous (empty board and dead session
+                # look identical), so resolve it with a probe rather than a guess.
                 if not league_results:
-                    consecutive_empty += 1
+                    now = time.time()
+                    if empty_since is None:
+                        empty_since = now
 
-                    if consecutive_empty >= EMPTY_RELOGIN_THRESHOLD:
-                        if time.time() - last_forced_relogin >= RELOGIN_COOLDOWN:
-                            print(f"⚠️ {consecutive_empty} consecutive empty results — forcing relogin")
-                            last_forced_relogin = time.time()
-                            consecutive_empty = 0
+                    empty_for = now - empty_since
+                    if empty_for >= EMPTY_PROBE_SECONDS and now - last_probe >= EMPTY_PROBE_SECONDS:
+                        last_probe = now
+                        if api.session_alive():
+                            print(f"📭 Board empty {empty_for:.0f}s — session OK, board really is empty")
+                        elif now - last_forced_relogin >= RELOGIN_COOLDOWN:
+                            print(f"⚠️ Board empty {empty_for:.0f}s and session probe failed — relogin")
+                            last_forced_relogin = now
+                            empty_since = None
                             api.login()
                         else:
-                            print(f"⚠️ {consecutive_empty} consecutive empty results — relogin on cooldown, still polling")
+                            print("⚠️ Session probe failed — relogin on cooldown, still polling")
 
                     if not RUN_AT_NIGHT and _is_night_hours():
                         _sleep_until_morning()
@@ -331,7 +340,7 @@ def main():
                         time.sleep(sleep_time)
                     continue
                 else:
-                    consecutive_empty = 0
+                    empty_since = None
 
                 total_sent = 0
                 total_changes = 0
