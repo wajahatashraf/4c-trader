@@ -8,7 +8,7 @@ from datetime import datetime, timezone, timedelta
 from typing import Dict, List, Tuple
 from zoneinfo import ZoneInfo
 
-from client import Love23API
+from client import Love23API, MAX_REQUESTS_PER_SECOND
 from helper import (
     process_schedule_response,
     send_telegram_message,
@@ -48,6 +48,12 @@ RAM_CHECK_INTERVAL = 300
 # Auto-skip for empty leagues
 EMPTY_THRESHOLD = 10
 SKIP_DURATION = 50
+
+# Empty-schedule handling. A blip is normal; a sustained run means the session is
+# dead. Relogins are expensive (the book allows one session per account), so they
+# are gated behind both a threshold and a cooldown.
+EMPTY_RELOGIN_THRESHOLD = 20
+RELOGIN_COOLDOWN = 120
 
 
 # ── RAM MONITOR ───────────────────────────────────────────
@@ -243,7 +249,7 @@ def fetch_all_schedules_batched(
 
 def main():
     print("🚀 Starting Love23 line scraper (hardcoded leagues, batched)")
-    print(f"🔄 Interval: {ITERATION_DELAY}s | Batch size: {BATCH_SIZE}")
+    print(f"🔄 Interval: {ITERATION_DELAY}s | Batch size: {BATCH_SIZE} | Max {MAX_REQUESTS_PER_SECOND}/s to Love23")
     print(
         f"🔑 Love23: {LOVE23_USERNAME} → 4casters API user: {FOURCASTERS_USERNAME}\n"
     )
@@ -281,7 +287,7 @@ def main():
     iteration = 0
     consecutive_errors = 0
     consecutive_empty = 0
-    waiting_for_retry = False
+    last_forced_relogin = 0.0
     MAX_CONSECUTIVE_ERRORS = 2
 
     try:
@@ -299,30 +305,33 @@ def main():
                 # Fetch ALL schedules in batched calls
                 league_results, raw_games_by_id = fetch_all_schedules_batched(api, league_map, skip_state)
 
-                # Empty handling:
-                #   3 consecutive empties → wait 60s and retry once
-                #   if that retry is ALSO empty → force relogin
+                # Empty handling: an empty schedule is almost always a transient
+                # blip, so keep polling at the normal cadence — pausing the whole
+                # loop would take the feed dark and leave downstream holding stale
+                # prices. Only a sustained run of empties means the session is
+                # actually dead; escalate to a relogin at that point.
                 if not league_results:
                     consecutive_empty += 1
 
-                    if waiting_for_retry:
-                        # This is the post-wait retry — still empty, so relogin
-                        print("⚠️ Post-wait retry still empty — forcing relogin")
-                        waiting_for_retry = False
-                        consecutive_empty = 0
-                        time.sleep(3)
-                        api.login()
+                    if consecutive_empty >= EMPTY_RELOGIN_THRESHOLD:
+                        if time.time() - last_forced_relogin >= RELOGIN_COOLDOWN:
+                            print(f"⚠️ {consecutive_empty} consecutive empty results — forcing relogin")
+                            last_forced_relogin = time.time()
+                            consecutive_empty = 0
+                            api.login()
+                        else:
+                            print(f"⚠️ {consecutive_empty} consecutive empty results — relogin on cooldown, still polling")
+
+                    if not RUN_AT_NIGHT and _is_night_hours():
+                        _sleep_until_morning()
                         continue
 
-                    if consecutive_empty >= 3:
-                        print(f"⚠️ {consecutive_empty} consecutive empty results — sleeping 60s before retry")
-                        time.sleep(60)
-                        waiting_for_retry = True
-                        consecutive_empty = 0
-                        continue
+                    sleep_time = max(0, _current_iteration_delay() - (time.time() - iter_start))
+                    if sleep_time > 0:
+                        time.sleep(sleep_time)
+                    continue
                 else:
                     consecutive_empty = 0
-                    waiting_for_retry = False
 
                 total_sent = 0
                 total_changes = 0

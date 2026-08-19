@@ -4,10 +4,40 @@ Auto-refreshing API client for api.love23.bet.
 Handles login, token refresh, and all API calls.
 """
 
+import os
 import requests
 import json
 import time
 import threading
+
+
+# Hard ceiling on outbound calls to api.love23.bet. The scraper loop is paced at
+# ITERATION_DELAY, but a single iteration can fire a schedule call and one or more
+# compile calls back-to-back, so pacing the loop alone does not bound the request
+# rate. This does.
+MAX_REQUESTS_PER_SECOND = float(os.getenv("LOVE23_MAX_RPS", "2"))
+
+
+class _RateLimiter:
+    """Thread-safe pacer: hands out evenly-spaced slots, no bursting."""
+
+    def __init__(self, rate_per_second: float):
+        self.min_interval = 1.0 / rate_per_second if rate_per_second > 0 else 0.0
+        self._lock = threading.Lock()
+        self._next_slot = 0.0
+
+    def acquire(self):
+        """Block until this caller's slot comes up."""
+        if self.min_interval <= 0:
+            return
+
+        with self._lock:
+            slot = max(time.monotonic(), self._next_slot)
+            self._next_slot = slot + self.min_interval
+
+        wait = slot - time.monotonic()
+        if wait > 0:
+            time.sleep(wait)
 
 
 class Love23API:
@@ -17,6 +47,7 @@ class Love23API:
     - Access token refreshes automatically before expiry.
     - Refresh tokens are single-use (rotated each call).
     - Falls back to full re-login if refresh fails.
+    - All data calls are rate-limited to MAX_REQUESTS_PER_SECOND.
     """
 
     BASE_URL = "https://api.love23.bet"
@@ -33,6 +64,7 @@ class Love23API:
         self.refresh_expires_at = 0
         self._refresh_timer = None
         self._lock = threading.Lock()
+        self._limiter = _RateLimiter(MAX_REQUESTS_PER_SECOND)
 
     # ── AUTH ──────────────────────────────────────────────
 
@@ -119,10 +151,12 @@ class Love23API:
 
     def get(self, path: str, params: dict = None, timeout: int = 15) -> requests.Response:
         self.ensure_auth()
+        self._limiter.acquire()
         return requests.get(f"{self.BASE_URL}{path}", headers=self._headers(), params=params, timeout=timeout)
 
     def post(self, path: str, payload: dict = None, timeout: int = 15) -> requests.Response:
         self.ensure_auth()
+        self._limiter.acquire()
         headers = {**self._headers(), "Content-Type": "application/json"}
         return requests.post(f"{self.BASE_URL}{path}", json=payload, headers=headers, timeout=timeout)
 
