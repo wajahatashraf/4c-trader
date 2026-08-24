@@ -283,6 +283,20 @@ def errors_contain_max_wager_limit(errors):
     return any(is_max_wager_limit_error(get_error_description(e)) for e in errors)
 
 
+def extract_remaining_allowance(errors):
+    """
+    Return the amount left to wager on this line, parsed from
+    'You have N remaining to wager on this line', or None if absent.
+    N=0 means the line's allowance is fully consumed — no amount will fit.
+    """
+    for err in errors:
+        text = get_error_description(err)
+        match = re.search(r"you have \$?\s*([\d,]+(?:\.\d+)?)\s+remaining", text, re.IGNORECASE)
+        if match:
+            return float(match.group(1).replace(",", ""))
+    return None
+
+
 def extract_max_wager_limit(errors):
     """
     Return the max wager limit if a max-wager / account-limit error is found.

@@ -29,7 +29,7 @@ _RESUBMIT_SPACING_S = 0.6       # spacing before re-adding an accepted SaveBet l
 
 def place_bet(game, bet_to_place, attempt=1, max_attempts=3,
               start_time=None, is_aggregator_bet=False, retries_attempted=None,
-              suppress_notifications=False):
+              suppress_notifications=False, in_limit_retry=False):
     """
     Place a bet on ParadiseWager:
       1. POST AddBet   → register wager in the slip
@@ -100,11 +100,11 @@ def place_bet(game, bet_to_place, attempt=1, max_attempts=3,
     if not odds_acceptable or not handicap_match:
         print(f"❌ Validation failed: Odds acceptable={odds_acceptable}, Handicap match={handicap_match}")
         return _fail(game, bet_to_place, "Odds/Handicap mismatch - bet not placed",
-                     expected_vs_actual, start_time, is_aggregator_bet,retries_attempted=retries_attempted)
+                     expected_vs_actual, start_time, is_aggregator_bet,retries_attempted=retries_attempted, suppress_notifications=suppress_notifications)
 
     if not wager_id:
         return _fail(game, bet_to_place, f"No wager ID found for {bet_type}/{team}",
-                     expected_vs_actual, start_time, is_aggregator_bet,retries_attempted=retries_attempted)
+                     expected_vs_actual, start_time, is_aggregator_bet,retries_attempted=retries_attempted, suppress_notifications=suppress_notifications)
 
     # ── Build bet detail (shared by AddBet and SaveBet) ──
     bet_detail = {
@@ -138,10 +138,10 @@ def place_bet(game, bet_to_place, attempt=1, max_attempts=3,
         if attempt < max_attempts and ("AUTH_EXPIRED" in err or "SERVER_500" in err):
             return _relogin_and_retry(game, bet_to_place, sport_name, attempt, max_attempts,
                                       start_time, is_aggregator_bet, retries_attempted=retries_attempted,
-                                      trigger=f"AddBet API: {err}")
+                                      trigger=f"AddBet API: {err}", suppress_notifications=suppress_notifications, in_limit_retry=in_limit_retry)
         return _fail(game, bet_to_place, f"AddBet error: {err}",
                      expected_vs_actual, start_time, is_aggregator_bet,
-                     retries_attempted=retries_attempted)
+                     retries_attempted=retries_attempted, suppress_notifications=suppress_notifications)
 
     try:
         if not add_raw or not add_raw.strip():
@@ -149,10 +149,10 @@ def place_bet(game, bet_to_place, attempt=1, max_attempts=3,
             if attempt < max_attempts:
                 return _relogin_and_retry(game, bet_to_place, sport_name, attempt, max_attempts,
                                           start_time, is_aggregator_bet, retries_attempted=retries_attempted,
-                                          trigger="AddBet empty response")
+                                          trigger="AddBet empty response", suppress_notifications=suppress_notifications, in_limit_retry=in_limit_retry)
             return _fail(game, bet_to_place, "AddBet returned empty response",
                          expected_vs_actual, start_time, is_aggregator_bet,
-                         retries_attempted=retries_attempted)
+                         retries_attempted=retries_attempted, suppress_notifications=suppress_notifications)
 
         add_response = json.loads(add_raw)
         print(f"📋 AddBet response ({add_dur:.2f}s): {json.dumps(add_response)[:500]}")
@@ -171,8 +171,10 @@ def place_bet(game, bet_to_place, attempt=1, max_attempts=3,
                 print(f"❌ AddBet errors: {add_err_msg}")
 
                 # Max-wager / account cap ("Exceeds your account setting limit"
-                # or "Your maximum wager is X …") → retry at the cap, then 50%, then 25%
-                if errors_contain_max_wager_limit(all_add_errors):
+                # or "Your maximum wager is X …") → retry at the cap, then 50%, then 25%.
+                # Never from inside a limit retry — the outer cascade owns the
+                # step-down, and re-entering here recurses without bound.
+                if not in_limit_retry and errors_contain_max_wager_limit(all_add_errors):
                     result = _handle_max_wager_limit_retry(
                         all_add_errors, game, bet_to_place, expected_vs_actual,
                         start_time, is_aggregator_bet, retries_attempted=retries_attempted
@@ -184,13 +186,13 @@ def place_bet(game, bet_to_place, attempt=1, max_attempts=3,
                 busy_result = _retry_on_busy_game(
                     all_add_errors, f"AddBet error: {add_err_msg}", game, bet_to_place,
                     expected_vs_actual, attempt, start_time, is_aggregator_bet,
-                    retries_attempted, where="AddBet")
+                    retries_attempted, where="AddBet", suppress_notifications=suppress_notifications, in_limit_retry=in_limit_retry)
                 if busy_result is not None:
                     return busy_result
 
                 return _fail(game, bet_to_place, f"AddBet error: {add_err_msg}",
                              expected_vs_actual, start_time, is_aggregator_bet,
-                             retries_attempted=retries_attempted)
+                             retries_attempted=retries_attempted, suppress_notifications=suppress_notifications)
 
             # If line changed, validate new odds before updating wager ID for SaveBet
             if add_line_changes:
@@ -226,17 +228,17 @@ def place_bet(game, bet_to_place, attempt=1, max_attempts=3,
                             print(f"    ❌ AddBet line change rejected: {', '.join(reason)}")
                             return _fail(game, bet_to_place, f"AddBet line changed, {', '.join(reason)}",
                                          expected_vs_actual, start_time, is_aggregator_bet,
-                                         retries_attempted=retries_attempted)
+                                         retries_attempted=retries_attempted, suppress_notifications=suppress_notifications)
 
     except Exception as e:
         print(f"❌ AddBet response parse error: {e}")
         if attempt < max_attempts:
             return _relogin_and_retry(game, bet_to_place, sport_name, attempt, max_attempts,
                                       start_time, is_aggregator_bet, retries_attempted=retries_attempted,
-                                      trigger=f"AddBet parse error: {e}")
+                                      trigger=f"AddBet parse error: {e}", suppress_notifications=suppress_notifications, in_limit_retry=in_limit_retry)
         return _fail(game, bet_to_place, f"AddBet parse error: {e}",
                      expected_vs_actual, start_time, is_aggregator_bet,
-                     retries_attempted=retries_attempted)
+                     retries_attempted=retries_attempted, suppress_notifications=suppress_notifications)
 
     # ─────────────────────────────────────────────────────────
     #  STEP 2: SaveBet
@@ -259,10 +261,10 @@ def place_bet(game, bet_to_place, attempt=1, max_attempts=3,
         if attempt < max_attempts and ("AUTH_EXPIRED" in err or "SERVER_500" in err):
             return _relogin_and_retry(game, bet_to_place, sport_name, attempt, max_attempts,
                                       start_time, is_aggregator_bet, retries_attempted=retries_attempted,
-                                      trigger=f"SaveBet API: {err}")
+                                      trigger=f"SaveBet API: {err}", suppress_notifications=suppress_notifications, in_limit_retry=in_limit_retry)
         return _fail(game, bet_to_place, f"SaveBet error: {err}",
                      expected_vs_actual, start_time, is_aggregator_bet,
-                     retries_attempted=retries_attempted)
+                     retries_attempted=retries_attempted, suppress_notifications=suppress_notifications)
 
     try:
         # Handle empty response
@@ -271,10 +273,10 @@ def place_bet(game, bet_to_place, attempt=1, max_attempts=3,
             if attempt < max_attempts:
                 return _relogin_and_retry(game, bet_to_place, sport_name, attempt, max_attempts,
                                           start_time, is_aggregator_bet, retries_attempted=retries_attempted,
-                                          trigger="SaveBet empty response")
+                                          trigger="SaveBet empty response", suppress_notifications=suppress_notifications, in_limit_retry=in_limit_retry)
             return _fail(game, bet_to_place, "SaveBet returned empty response",
                          expected_vs_actual, start_time, is_aggregator_bet,
-                         retries_attempted=retries_attempted)
+                         retries_attempted=retries_attempted, suppress_notifications=suppress_notifications)
 
         save_response = json.loads(raw_response)
         print(f"📋 SaveBet response: {json.dumps(save_response)[:500]}")
@@ -284,12 +286,12 @@ def place_bet(game, bet_to_place, attempt=1, max_attempts=3,
         if top_desc and "minimum wager" in top_desc.lower():
             result = _handle_min_wager_retry([save_response], game, bet_to_place, attempt,
                                              max_attempts, start_time, is_aggregator_bet,
-                                             retries_attempted=retries_attempted)
+                                             retries_attempted=retries_attempted, suppress_notifications=suppress_notifications, in_limit_retry=in_limit_retry)
             if result is not None:
                 return result
 
         # ── Top-level max-wager / account cap error ──
-        if top_desc and is_max_wager_limit_error(top_desc):
+        if top_desc and not in_limit_retry and is_max_wager_limit_error(top_desc):
             result = _handle_max_wager_limit_retry(
                 [save_response], game, bet_to_place, expected_vs_actual,
                 start_time, is_aggregator_bet, retries_attempted=retries_attempted
@@ -313,12 +315,12 @@ def place_bet(game, bet_to_place, attempt=1, max_attempts=3,
                 # Min wager retry
                 result = _handle_min_wager_retry(all_errors, game, bet_to_place, attempt,
                                                  max_attempts, start_time, is_aggregator_bet,
-                                                 retries_attempted=retries_attempted)
+                                                 retries_attempted=retries_attempted, suppress_notifications=suppress_notifications, in_limit_retry=in_limit_retry)
                 if result is not None:
                     return result
 
-                # Max wager limit retry
-                if errors_contain_max_wager_limit(all_errors):
+                # Max wager limit retry (never from inside a limit retry — see above)
+                if not in_limit_retry and errors_contain_max_wager_limit(all_errors):
                     result = _handle_max_wager_limit_retry(
                         all_errors, game, bet_to_place, expected_vs_actual,
                         start_time, is_aggregator_bet, retries_attempted=retries_attempted
@@ -329,16 +331,17 @@ def place_bet(game, bet_to_place, attempt=1, max_attempts=3,
                 # "Hitting game too fast" or "Game is not available" → full rematch + retry, max 8 tries
                 busy_result = _retry_on_busy_game(
                     all_errors, error_msg, game, bet_to_place, expected_vs_actual,
-                    attempt, start_time, is_aggregator_bet, retries_attempted)
+                    attempt, start_time, is_aggregator_bet, retries_attempted, suppress_notifications=suppress_notifications, in_limit_retry=in_limit_retry)
                 if busy_result is not None:
                     return busy_result
 
                 # Generic error
                 error_result = {"success": False, "error": error_msg, "response": save_response}
                 time_taken = time.time() - start_time if start_time else None
-                send_bet_failure_notification(game, bet_to_place, error_result, expected_vs_actual,
-                                              time_taken=time_taken, is_aggregator_bet=is_aggregator_bet,
-                                              retries_attempted=retries_attempted)
+                if not suppress_notifications:
+                    send_bet_failure_notification(game, bet_to_place, error_result, expected_vs_actual,
+                                                  time_taken=time_taken, is_aggregator_bet=is_aggregator_bet,
+                                                  retries_attempted=retries_attempted)
                 return error_result
 
             # Line changes — check if new line is acceptable, then re-do AddBet → SaveBet
@@ -404,12 +407,12 @@ def place_bet(game, bet_to_place, attempt=1, max_attempts=3,
                                     busy_result = _retry_on_busy_game(
                                         all_re_add_errors, f"AddBet re-submit error: {re_add_err_msg}",
                                         game, bet_to_place, expected_vs_actual, attempt, start_time,
-                                        is_aggregator_bet, retries_attempted, where="AddBet re-submit")
+                                        is_aggregator_bet, retries_attempted, where="AddBet re-submit", suppress_notifications=suppress_notifications, in_limit_retry=in_limit_retry)
                                     if busy_result is not None:
                                         return busy_result
                                     return _fail(game, bet_to_place, f"AddBet re-submit error: {re_add_err_msg}",
                                                  expected_vs_actual, start_time, is_aggregator_bet,
-                                                 retries_attempted=retries_attempted)
+                                                 retries_attempted=retries_attempted, suppress_notifications=suppress_notifications)
 
                                 # If AddBet re-submit also has line changes, update ID again
                                 if re_add_line_changes:
@@ -435,22 +438,22 @@ def place_bet(game, bet_to_place, attempt=1, max_attempts=3,
                                                 return _fail(game, bet_to_place,
                                                              f"Line changed multiple times, final odds not acceptable",
                                                              expected_vs_actual, start_time, is_aggregator_bet,
-                                                             retries_attempted=retries_attempted)
+                                                             retries_attempted=retries_attempted, suppress_notifications=suppress_notifications)
 
                         except RuntimeError as e:
                             err = str(e)
                             print(f"❌ AddBet re-submit API failed: {err}")
                             if attempt < max_attempts and ("AUTH_EXPIRED" in err or "SERVER_500" in err):
                                 return _relogin_and_retry(game, bet_to_place, sport_name, attempt, max_attempts,
-                                                          start_time, is_aggregator_bet, retries_attempted=retries_attempted)
+                                                          start_time, is_aggregator_bet, retries_attempted=retries_attempted, suppress_notifications=suppress_notifications, in_limit_retry=in_limit_retry)
                             return _fail(game, bet_to_place, f"AddBet re-submit error: {err}",
                                          expected_vs_actual, start_time, is_aggregator_bet,
-                                         retries_attempted=retries_attempted)
+                                         retries_attempted=retries_attempted, suppress_notifications=suppress_notifications)
                         except Exception as e:
                             print(f"❌ AddBet re-submit parse error: {e}")
                             return _fail(game, bet_to_place, f"AddBet re-submit parse error: {e}",
                                          expected_vs_actual, start_time, is_aggregator_bet,
-                                         retries_attempted=retries_attempted)
+                                         retries_attempted=retries_attempted, suppress_notifications=suppress_notifications)
 
                         # ── Re-do STEP 2: SaveBet with new ID ──
                         save_bet_payload["Details"] = [bet_detail]
@@ -477,21 +480,22 @@ def place_bet(game, bet_to_place, attempt=1, max_attempts=3,
                                     busy_result = _retry_on_busy_game(
                                         all_re_errors, f"SaveBet re-submit error: {re_err_msg}",
                                         game, bet_to_place, expected_vs_actual, attempt, start_time,
-                                        is_aggregator_bet, retries_attempted, where="SaveBet re-submit")
+                                        is_aggregator_bet, retries_attempted, where="SaveBet re-submit", suppress_notifications=suppress_notifications, in_limit_retry=in_limit_retry)
                                     if busy_result is not None:
                                         return busy_result
                                     return _fail(game, bet_to_place, f"SaveBet re-submit error: {re_err_msg}",
                                                  expected_vs_actual, start_time, is_aggregator_bet,
-                                                 retries_attempted=retries_attempted)
+                                                 retries_attempted=retries_attempted, suppress_notifications=suppress_notifications)
 
                                 if re_line_changes:
                                     # Line changed again on SaveBet — give up
                                     print(f"⚠️ Line changed again on SaveBet re-submit: {re_line_changes}")
                                     error_result = {"success": False, "error": f"Line changed multiple times: {re_line_changes}", "response": save_response}
                                     time_taken = time.time() - start_time if start_time else None
-                                    send_bet_failure_notification(game, bet_to_place, error_result, expected_vs_actual,
-                                                                  time_taken=time_taken, is_aggregator_bet=is_aggregator_bet,
-                                                                  retries_attempted=retries_attempted)
+                                    if not suppress_notifications:
+                                        send_bet_failure_notification(game, bet_to_place, error_result, expected_vs_actual,
+                                                                      time_taken=time_taken, is_aggregator_bet=is_aggregator_bet,
+                                                                      retries_attempted=retries_attempted)
                                     return error_result
 
                             # Re-submit succeeded — fall through to TicketNumber extraction below
@@ -501,10 +505,10 @@ def place_bet(game, bet_to_place, attempt=1, max_attempts=3,
                             print(f"❌ SaveBet re-submit API failed: {err}")
                             if attempt < max_attempts and ("AUTH_EXPIRED" in err or "SERVER_500" in err):
                                 return _relogin_and_retry(game, bet_to_place, sport_name, attempt, max_attempts,
-                                                          start_time, is_aggregator_bet, retries_attempted=retries_attempted)
+                                                          start_time, is_aggregator_bet, retries_attempted=retries_attempted, suppress_notifications=suppress_notifications, in_limit_retry=in_limit_retry)
                             return _fail(game, bet_to_place, f"SaveBet re-submit error: {err}",
                                          expected_vs_actual, start_time, is_aggregator_bet,
-                                         retries_attempted=retries_attempted)
+                                         retries_attempted=retries_attempted, suppress_notifications=suppress_notifications)
                     else:
                         # New odds not acceptable — fail immediately
                         reason = []
@@ -515,9 +519,10 @@ def place_bet(game, bet_to_place, attempt=1, max_attempts=3,
                         print(f"    ❌ New line rejected: {', '.join(reason)}")
                         error_result = {"success": False, "error": f"Line changed, {', '.join(reason)}", "response": save_response}
                         time_taken = time.time() - start_time if start_time else None
-                        send_bet_failure_notification(game, bet_to_place, error_result, expected_vs_actual,
-                                                      time_taken=time_taken, is_aggregator_bet=is_aggregator_bet,
-                                                      retries_attempted=retries_attempted)
+                        if not suppress_notifications:
+                            send_bet_failure_notification(game, bet_to_place, error_result, expected_vs_actual,
+                                                          time_taken=time_taken, is_aggregator_bet=is_aggregator_bet,
+                                                          retries_attempted=retries_attempted)
                         return error_result
                 else:
                     # No new ID in line change — fall back to full refresh
@@ -526,12 +531,13 @@ def place_bet(game, bet_to_place, attempt=1, max_attempts=3,
                         refreshed = _refresh_and_match(game, bet_to_place, is_aggregator_bet)
                         if refreshed:
                             return place_bet(refreshed, bet_to_place, attempt + 1, max_attempts,
-                                             start_time, is_aggregator_bet, retries_attempted=retries_attempted)
+                                             start_time, is_aggregator_bet, retries_attempted=retries_attempted, suppress_notifications=suppress_notifications, in_limit_retry=in_limit_retry)
                     error_result = {"success": False, "error": f"Line changed (no new ID): {line_changes}", "response": save_response}
                     time_taken = time.time() - start_time if start_time else None
-                    send_bet_failure_notification(game, bet_to_place, error_result, expected_vs_actual,
-                                                  time_taken=time_taken, is_aggregator_bet=is_aggregator_bet,
-                                                  retries_attempted=retries_attempted)
+                    if not suppress_notifications:
+                        send_bet_failure_notification(game, bet_to_place, error_result, expected_vs_actual,
+                                                      time_taken=time_taken, is_aggregator_bet=is_aggregator_bet,
+                                                      retries_attempted=retries_attempted)
                     return error_result
 
         # ── Get TicketNumber (with DelayKey retries) ──
@@ -539,7 +545,7 @@ def place_bet(game, bet_to_place, attempt=1, max_attempts=3,
         if not ticket_number:
             return _fail(game, bet_to_place, "No TicketNumber returned after retries",
                          expected_vs_actual, start_time, is_aggregator_bet, response=save_response,
-                         retries_attempted=retries_attempted)
+                         retries_attempted=retries_attempted, suppress_notifications=suppress_notifications)
 
         final_delay = save_response.get("DelaySeconds", 0)
         if final_delay > 0:
@@ -565,9 +571,10 @@ def place_bet(game, bet_to_place, attempt=1, max_attempts=3,
             error_result = {"success": False, "error": f"confirmBet errors: {confirm_errors}",
                             "response": confirm_response}
             time_taken = time.time() - start_time if start_time else None
-            send_bet_failure_notification(game, bet_to_place, error_result, expected_vs_actual,
-                                          time_taken=time_taken, is_aggregator_bet=is_aggregator_bet,
-                                          retries_attempted=retries_attempted)
+            if not suppress_notifications:
+                send_bet_failure_notification(game, bet_to_place, error_result, expected_vs_actual,
+                                              time_taken=time_taken, is_aggregator_bet=is_aggregator_bet,
+                                              retries_attempted=retries_attempted)
             return error_result
 
         # ── SUCCESS ──
@@ -594,9 +601,9 @@ def place_bet(game, bet_to_place, attempt=1, max_attempts=3,
         if attempt < max_attempts:
             return _relogin_and_retry(game, bet_to_place, sport_name, attempt, max_attempts,
                                       start_time, is_aggregator_bet, retries_attempted=retries_attempted,
-                                      trigger=f"Exception placing bet: {e}")
+                                      trigger=f"Exception placing bet: {e}", suppress_notifications=suppress_notifications, in_limit_retry=in_limit_retry)
         return _fail(game, bet_to_place, str(e), expected_vs_actual, start_time, is_aggregator_bet,
-                     retries_attempted=retries_attempted)
+                     retries_attempted=retries_attempted, suppress_notifications=suppress_notifications)
 
 
 # ═══════════════════════════════════════════════════════════════
@@ -686,7 +693,8 @@ def _refresh_and_match(game, bet_to_place, is_aggregator_bet):
 
 
 def _retry_on_busy_game(all_errors, error_msg, game, bet_to_place, expected_vs_actual,
-                        attempt, start_time, is_aggregator_bet, retries_attempted, where=""):
+                        attempt, start_time, is_aggregator_bet, retries_attempted, where="",
+                        suppress_notifications=False, in_limit_retry=False):
     """Handle the book's per-game rate limit ('Hitting game too fast') and transient
     'Game is not available' errors with a spaced rematch + retry via place_bet.
 
@@ -707,18 +715,18 @@ def _retry_on_busy_game(all_errors, error_msg, game, bet_to_place, expected_vs_a
         if not refreshed:
             total_retries = (retries_attempted or 0) + attempt
             return _fail(game, bet_to_place, error_msg, expected_vs_actual,
-                         start_time, is_aggregator_bet, retries_attempted=total_retries)
+                         start_time, is_aggregator_bet, retries_attempted=total_retries, suppress_notifications=suppress_notifications)
         return place_bet(refreshed, bet_to_place, attempt + 1, _MAX_FETCH_RETRIES,
-                         start_time, is_aggregator_bet, retries_attempted=retries_attempted)
+                         start_time, is_aggregator_bet, retries_attempted=retries_attempted, suppress_notifications=suppress_notifications, in_limit_retry=in_limit_retry)
 
     total_retries = (retries_attempted or 0) + attempt - 1
     return _fail(game, bet_to_place, error_msg, expected_vs_actual,
-                 start_time, is_aggregator_bet, retries_attempted=total_retries)
+                 start_time, is_aggregator_bet, retries_attempted=total_retries, suppress_notifications=suppress_notifications)
 
 
 def _relogin_and_retry(game, bet_to_place, sport_name, attempt, max_attempts,
                        start_time, is_aggregator_bet, retries_attempted=None,
-                       trigger=""):
+                       trigger="", suppress_notifications=False, in_limit_retry=False):
     """Relogin, refresh game, retry place_bet."""
     print(f"🔄 Relogin and retry (attempt {attempt + 1}/{max_attempts})")
     report_log.emit("slow_step", kind="relogin", trigger=trigger,
@@ -729,13 +737,14 @@ def _relogin_and_retry(game, bet_to_place, sport_name, attempt, max_attempts,
     refreshed = _refresh_and_match(game, bet_to_place, is_aggregator_bet)
     if refreshed:
         return place_bet(refreshed, bet_to_place, attempt + 1, max_attempts,
-                         start_time, is_aggregator_bet, retries_attempted=retries_attempted)
+                         start_time, is_aggregator_bet, retries_attempted=retries_attempted, suppress_notifications=suppress_notifications, in_limit_retry=in_limit_retry)
     return _fail(game, bet_to_place, "Game not found after relogin", start_time=start_time,
-                 is_aggregator_bet=is_aggregator_bet, retries_attempted=retries_attempted)
+                 is_aggregator_bet=is_aggregator_bet, retries_attempted=retries_attempted, suppress_notifications=suppress_notifications)
 
 
 def _handle_min_wager_retry(errors, game, bet_to_place, attempt,
-                            max_attempts, start_time, is_aggregator_bet, retries_attempted=None):
+                            max_attempts, start_time, is_aggregator_bet, retries_attempted=None,
+                            suppress_notifications=False, in_limit_retry=False):
     """If min wager error (≤$5), retry with adjusted amount. Returns result or None."""
     min_wager = extract_min_wager(errors)
     original = bet_to_place.get("amount", 0)
@@ -747,9 +756,9 @@ def _handle_min_wager_retry(errors, game, bet_to_place, attempt,
     adjusted = dict(bet_to_place, amount=min_wager)
     result = place_bet(game, adjusted, attempt=attempt, max_attempts=max_attempts,
                        start_time=start_time, is_aggregator_bet=is_aggregator_bet,
-                       retries_attempted=retries_attempted)
+                       retries_attempted=retries_attempted, suppress_notifications=suppress_notifications, in_limit_retry=in_limit_retry)
 
-    if result.get("success"):
+    if result.get("success") and not suppress_notifications:
         send_amount_adjusted_notification(game, original, min_wager)
 
     return result
@@ -760,7 +769,12 @@ def _handle_max_wager_limit_retry(errors, game, bet_to_place, expected_vs_actual
     """
     Handle a max-wager / account cap error, e.g. 'Exceeds your account setting
     limit of X' or 'Your maximum wager is X until N hours before the game time'.
-    Retry sequence: cap amount → 50% of cap → 25% of cap → fail.
+    Retry sequence: cap amount → 50% of cap → 25% of cap → fail. When the book
+    also says 'You have N remaining to wager on this line', the cap is N —
+    and N=0 fails immediately, since no amount can fit.
+    Inner retries run place_bet with in_limit_retry=True so they can never land
+    back in this handler: the mutual recursion otherwise loops at the cap amount
+    until the stack blows (took the server down 5x on 2026-08-23).
     Returns result or None if not applicable.
     """
     max_limit = extract_max_wager_limit(errors)
@@ -768,14 +782,25 @@ def _handle_max_wager_limit_retry(errors, game, bet_to_place, expected_vs_actual
         return None
 
     original_amount = bet_to_place.get("amount", 0)
-    print(f"🚫 Account limit is ${max_limit:,.0f}, bet was ${original_amount:,.0f}")
+    remaining = extract_remaining_allowance(errors)
+    effective_cap = max_limit if remaining is None else min(max_limit, remaining)
+    remaining_note = f" (${remaining:,.2f} remaining on this line)" if remaining is not None else ""
+    print(f"🚫 Account limit is ${max_limit:,.0f}{remaining_note}, bet was ${original_amount:,.0f}")
 
-    # Build retry amounts: limit, 50% of limit, 25% of limit
-    retry_amounts = [max_limit, max_limit * 0.5, max_limit * 0.25]
+    if effective_cap <= 0:
+        print("❌ Line allowance exhausted ($0 remaining) — no amount can fit, not retrying")
+        return _fail(game, bet_to_place,
+                     f"Account limit ${max_limit:,.0f} reached — $0 remaining on this line",
+                     expected_vs_actual, start_time, is_aggregator_bet,
+                     retries_attempted=retries_attempted)
+
+    # Build retry amounts: cap, 50% of cap, 25% of cap — skipping any amount
+    # that isn't lower than what the book just rejected
+    retry_amounts = [effective_cap, effective_cap * 0.5, effective_cap * 0.25]
 
     for i, retry_amount in enumerate(retry_amounts):
         retry_amount = round(retry_amount, 2)
-        if retry_amount <= 0:
+        if retry_amount <= 0 or retry_amount >= float(original_amount):
             continue
 
         print(f"💡 Max limit retry {i + 1}/3: trying ${retry_amount:,.2f} (limit: ${max_limit:,.0f})")
@@ -783,7 +808,7 @@ def _handle_max_wager_limit_retry(errors, game, bet_to_place, expected_vs_actual
         result = place_bet(game, adjusted, attempt=1, max_attempts=3,
                            start_time=start_time, is_aggregator_bet=is_aggregator_bet,
                            retries_attempted=retries_attempted,
-                           suppress_notifications=True)
+                           suppress_notifications=True, in_limit_retry=True)
 
         if result.get("success"):
             # Send the lower-limit notification instead of normal success
@@ -803,12 +828,17 @@ def _handle_max_wager_limit_retry(errors, game, bet_to_place, expected_vs_actual
             print(f"⚠️ ${retry_amount:,.2f} still exceeds limit — trying lower amount")
             continue
         else:
-            # Different error — stop retrying
+            # Different error — stop retrying. The inner attempt ran with
+            # notifications suppressed, so send the failure notification here.
             print(f"❌ Max limit retry failed with different error: {retry_error[:150]}")
+            time_taken = time.time() - start_time if start_time else None
+            send_bet_failure_notification(game, adjusted, result, expected_vs_actual,
+                                          time_taken=time_taken, is_aggregator_bet=is_aggregator_bet,
+                                          retries_attempted=retries_attempted)
             return result
 
-    # All retry amounts failed
-    print(f"❌ All max-limit retries failed (tried ${max_limit}, ${max_limit*0.5}, ${max_limit*0.25})")
+    # All retry amounts failed (or none was lower than the rejected amount)
+    print(f"❌ All max-limit retries failed (cap ${effective_cap:,.2f})")
     return _fail(game, bet_to_place,
                  f"Exceeds account limit of ${max_limit:,.0f} — all reduced amounts failed",
                  expected_vs_actual, start_time, is_aggregator_bet,
