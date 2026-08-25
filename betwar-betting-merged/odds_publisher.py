@@ -189,11 +189,17 @@ def _warn_if_not_a_game_board(league_label, sport):
 
 def _extract_games(resp_text, sport=None):
     """
-    Flatten a schedules response into a list of game objects.
+    Flatten a schedules response into a list of (game, board_lmt) pairs.
 
     Mirrors game_matcher.parse_schedules_response but returns a list rather
     than a gn-keyed dict, because a single poll spans several boards and we
     want each game paired with the board's Sport, not merged across boards.
+
+    board_lmt is the sport block's `sc.lmt` header — the board-wide limit
+    schedule (normal `m`/`s`/`t`, early `el_*`, circle `cl_*`/`c`). It rides
+    along per game because a multi-board response carries one header per
+    block, and same-Sport boards can have different limits (MLB board 1
+    allows 10000 ml, board 2 only 250).
     """
     global _logged_schedule_keys
 
@@ -205,6 +211,7 @@ def _extract_games(resp_text, sport=None):
     for sport_block in data:
         sc = sport_block.get("sc", {})
         _warn_if_not_a_game_board(sc.get("l"), sport)
+        board_lmt = sc.get("lmt") if isinstance(sc.get("lmt"), dict) else None
         for schedule in sc.get("schl", []):
             if not _logged_schedule_keys:
                 # One-shot diagnostic: the game object carries only a
@@ -213,7 +220,7 @@ def _extract_games(resp_text, sport=None):
                 # out without guessing at a field name.
                 print(f"🔍 schedule wrapper keys: {sorted(schedule.keys())}")
                 _logged_schedule_keys = True
-            games.extend(schedule.get("g", []))
+            games.extend((g, board_lmt) for g in schedule.get("g", []))
 
     return games
 
@@ -260,7 +267,7 @@ def fetch_board_games(boards, sport):
         print(
             f"📡 sport={sport} boards={len(boards)} games={len(games)} in {duration:.2f}s"
         )
-    return [(g, sport) for g in games]
+    return [(g, sport, board_lmt) for g, board_lmt in games]
 
 
 # ═══════════════════════════════════════════════════════════════
@@ -299,9 +306,9 @@ def publish_once(force_all=False):
             print(f"❌ odds publisher: sport={sport} unexpected: {str(e)[:120]}")
             continue
 
-        for game, game_sport in pairs:
+        for game, game_sport, board_lmt in pairs:
             seen += 1
-            data = build_save_line_data(game, game_sport)
+            data = build_save_line_data(game, game_sport, board_lmt)
             if data is None:
                 continue
 

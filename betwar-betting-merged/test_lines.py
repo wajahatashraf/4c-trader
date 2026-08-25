@@ -11,6 +11,7 @@ from lines import (
     build_save_line_data,
     early_limits,
     format_game_time,
+    game_limits,
     is_off_the_board,
     pick_main_line,
     price_signature,
@@ -178,6 +179,69 @@ def test_no_limits_published_when_early_limits_are_off():
     """core-api's BETWAR_LIMIT default must win, so we send nothing."""
     assert early_limits(MLB_GAME) == {}
     assert early_limits({"ela": {"ela": False, "elm": 200}}) == {}
+
+
+# Board header limits, as served live 2026-08-25 for MLB board 1.
+MLB_BOARD_LMT = {
+    "m": 10000, "s": 5000, "t": 3000, "tt": 500, "c": 2000,
+    "el_m": 200, "el_s": 300, "el_t": 200, "el_tt": 200,
+    "el_h": 10, "el_d": False, "el_ugt": False,
+    "cl_m": 0, "cl_s": 0, "cl_t": 0, "cl_tt": 0,
+    "cl_h": 9, "cl_d": True, "cl_ugt": False,
+    "im": False, "is": False, "it": False, "itt": False,
+}
+
+
+def test_game_limits_uses_board_lmt_when_early_window_lapsed():
+    """A today-game (no ela) publishes the board's NORMAL limits."""
+    assert game_limits(MLB_GAME, MLB_BOARD_LMT) == {
+        "MoneyLineLimit": 10000, "SpreadLimit": 5000, "TotalLimit": 3000,
+    }
+
+
+def test_game_limits_early_block_beats_board_lmt():
+    """While ela.ela is true the early numbers win over the header."""
+    assert game_limits(NFL_GAME, MLB_BOARD_LMT) == {
+        "MoneyLineLimit": 200, "SpreadLimit": 200, "TotalLimit": 200,
+    }
+
+
+def test_game_limits_inactive_ela_falls_through_to_board_lmt():
+    """ela present but ela.ela false = configured-not-active → header wins."""
+    game = {"ela": {"ela": False, "elm": 200}}
+    assert game_limits(game, MLB_BOARD_LMT) == {
+        "MoneyLineLimit": 10000, "SpreadLimit": 5000, "TotalLimit": 3000,
+    }
+
+
+def test_game_limits_without_header_preserves_old_behavior():
+    """No ela and no header → {} so core-api's default still wins."""
+    assert game_limits(MLB_GAME) == {}
+    assert game_limits(MLB_GAME, None) == {}
+
+
+def test_game_limits_dollar_one_sentinel_passes_through():
+    """A not-permitted board ($1 limits) publishes honestly rather than 0."""
+    assert game_limits(MLB_GAME, {"m": 1, "s": 1, "t": 1}) == {
+        "MoneyLineLimit": 1, "SpreadLimit": 1, "TotalLimit": 1,
+    }
+
+
+def test_payload_carries_board_limits_for_today_game():
+    data = build_save_line_data(MLB_GAME, "MLB", MLB_BOARD_LMT)
+    assert data["MoneyLineLimit"] == 10000
+    assert data["SpreadLimit"] == 5000
+    assert data["TotalLimit"] == 3000
+
+
+def test_limit_transition_changes_price_signature():
+    """When ela lapses (early → normal limits) the signature must change so
+    the game re-posts even if no price moved — that re-post is what carries
+    the big limits to core-api at 10:00 AM ET."""
+    early = build_save_line_data(NFL_GAME, "NFL", MLB_BOARD_LMT)
+    ela_lapsed = {k: v for k, v in NFL_GAME.items() if k != "ela"}
+    normal = build_save_line_data(ela_lapsed, "NFL", MLB_BOARD_LMT)
+    assert price_signature(early) != price_signature(normal)
 
 
 # ── payload ───────────────────────────────────────────────────

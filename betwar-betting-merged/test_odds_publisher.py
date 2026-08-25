@@ -30,14 +30,16 @@ def clean_publisher_state(monkeypatch):
 
 
 def _use_games(monkeypatch, pairs):
-    """Point the publisher at a fixed set of (game, sport) pairs."""
+    """Point the publisher at a fixed set of (game, sport) or
+    (game, sport, board_lmt) tuples; two-tuples get board_lmt=None."""
+    triples = [p if len(p) == 3 else (p[0], p[1], None) for p in pairs]
     monkeypatch.setattr(
         odds_publisher, "board_groups", lambda: [("NFL", ["TEST"])]
     )
     monkeypatch.setattr(
         odds_publisher,
         "fetch_board_games",
-        lambda boards, sport: pairs if boards == ["TEST"] else [],
+        lambda boards, sport: triples if boards == ["TEST"] else [],
     )
 
 
@@ -74,6 +76,34 @@ def test_unchanged_prices_are_not_republished(monkeypatch):
 
     odds_publisher.publish_once()
     assert len(posted) == 1
+
+
+def test_board_lmt_reaches_posted_payload(monkeypatch):
+    """A today-game (no ela) posted with a board header carries the header's
+    NORMAL limits — the auto-fetched replacement for the hardcoded default."""
+    lmt = {"m": 10000, "s": 5000, "t": 3000}
+    _use_games(monkeypatch, [(MLB_GAME, "MLB", lmt)])
+    posted = _capture_posts(monkeypatch)
+    odds_publisher.publish_once()
+
+    assert len(posted) == 1
+    assert posted[0]["MoneyLineLimit"] == 10000
+    assert posted[0]["SpreadLimit"] == 5000
+    assert posted[0]["TotalLimit"] == 3000
+
+
+def test_board_lmt_change_alone_triggers_republish(monkeypatch):
+    """Limits are part of the price signature: when the book moves a limit
+    (early window lapsing at 10AM ET) the game re-posts without a price move."""
+    _use_games(monkeypatch, [(MLB_GAME, "MLB", {"m": 200, "s": 300, "t": 200})])
+    posted = _capture_posts(monkeypatch)
+    odds_publisher.publish_once()
+    assert len(posted) == 1
+
+    _use_games(monkeypatch, [(MLB_GAME, "MLB", {"m": 10000, "s": 5000, "t": 3000})])
+    odds_publisher.publish_once()
+    assert len(posted) == 2
+    assert posted[1]["MoneyLineLimit"] == 10000
 
 
 def test_moved_price_is_republished(monkeypatch):
