@@ -274,6 +274,14 @@ ODDS_BOARDS = {
     178: "ATP",      # "Tennis - Mens"
     179: "WTA",      # "Tennis - Womens"
     181: "WTA",      # "Tennis - Womens"
+    # ── Golf ──  (boards verified 2026-08-25)
+    # Per-EVENT boards only. The generic 561 "Mens Golf" / 562 "Womens Golf"
+    # boards carry a $1 account limit (lmt m/s/t/tt = 1) and never hold
+    # games, so they are deliberately excluded — same pattern as NFL's empty
+    # generic board 70 vs the real 72/74. Board 592 is a second "Tour
+    # Championship" board (m=500 vs 573's m=2000); its role is unidentified,
+    # so it stays out until a live event distinguishes the two.
+    573: "GOLF",     # "Tour Championship" — lmt m=2000 s=500 t=500
 }
 
 # ── Parked: verified game boards, not currently polled ───────

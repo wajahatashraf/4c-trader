@@ -146,43 +146,80 @@ def format_game_time(raw):
 #  LIMITS
 # ═══════════════════════════════════════════════════════════════
 
+def _limits_from(source, key_map):
+    """{payload_key: int} for positive numeric entries of `source`."""
+    limits = {}
+    for payload_key, book_key in key_map:
+        value = (source or {}).get(book_key)
+        if isinstance(value, (int, float)) and value > 0:
+            limits[payload_key] = int(value)
+    return limits
+
+
 def early_limits(game):
     """
     Per-market limits from betwar's early-limit block, or {} when none apply.
 
     `ela` is present and `ela.ela` true only while a game is under early
     limits ("Early limits in effect until 9:00AM ET the day of the game");
-    it is null once normal limits take over. We deliberately publish nothing
-    in that second case rather than inventing a number — core-api falls back
-    to BETWAR_LIMIT for any limit we omit, and that default is the intended
-    one. Sending a guess would silently override it.
+    it is null once normal limits take over.
     """
     ela = game.get("ela")
     if not isinstance(ela, dict) or not ela.get("ela"):
         return {}
 
-    limits = {}
-    for payload_key, book_key in (
+    return _limits_from(ela, (
         ("MoneyLineLimit", "elm"),
         ("SpreadLimit", "els"),
         ("TotalLimit", "elt"),
-    ):
-        value = ela.get(book_key)
-        if isinstance(value, (int, float)) and value > 0:
-            limits[payload_key] = int(value)
-    return limits
+    ))
+
+
+def game_limits(game, board_lmt=None):
+    """
+    The effective per-market limits for one game.
+
+    Resolution mirrors how the book itself applies limits:
+
+      1. Early limits (`game.ela`, active only while `ela.ela` is true) win.
+      2. Otherwise the board header's `lmt` block (`sc.lmt`) carries the
+         NORMAL limits as `m`/`s`/`t` — the numbers that apply to every
+         game on the board once its early window lapses.
+      3. With neither, publish nothing and core-api falls back to its
+         BETWAR_LIMIT default.
+
+    The sub-$2 sentinel: boards this account cannot bet report every limit
+    as 1 (verified: golf 561/562, Australia soccer 250). Those pass through
+    unchanged — a $1 limit is honest, and downstream sizing rounds it to
+    nothing — but they should never reach here anyway, since ODDS_BOARDS
+    only lists boards with real limits.
+    """
+    early = early_limits(game)
+    if early:
+        return early
+
+    return _limits_from(board_lmt, (
+        ("MoneyLineLimit", "m"),
+        ("SpreadLimit", "s"),
+        ("TotalLimit", "t"),
+    ))
 
 
 # ═══════════════════════════════════════════════════════════════
 #  PAYLOAD
 # ═══════════════════════════════════════════════════════════════
 
-def build_save_line_data(game, sport):
+def build_save_line_data(game, sport, board_lmt=None):
     """
     Render one betwar.ag game as a `data` block for /lines/json/saveLine.
 
     `sport` must be a key of core-api's betWarSportTypes map — anything else
     is dropped upstream with "Skipping unsupported sport/rotation".
+
+    `board_lmt` is the board header's `sc.lmt` block; it supplies the NORMAL
+    per-market limits for games whose early window has lapsed (see
+    game_limits). Omitting it preserves the old behavior: early limits only,
+    core-api's BETWAR_LIMIT default otherwise.
 
     Returns None when the game can't be published: fewer than two sides, no
     away rotation number (core-api matches games on it), no game number
@@ -253,7 +290,7 @@ def build_save_line_data(game, sport):
         "OverOdds": over_odds,
         "UnderOdds": under_odds,
     }
-    data.update(early_limits(game))
+    data.update(game_limits(game, board_lmt))
     return data
 
 
