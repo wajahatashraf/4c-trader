@@ -86,15 +86,25 @@ SPORT_CONFIGS = {
     # fill rides unhedged. Partial coverage just moves the gap to the next
     # season boundary.
     #
-    # sportSubType is EMPTY for the same reason as golf below: bone's real
-    # football labels have never been observed. "NFL" and "College Football"
-    # (by analogy with the verified "College Basketball" NCAAB entry) are the
-    # obvious guesses, and the WORLD-CUP entry is the standing proof that the
-    # obvious guess is not safe — "World Cup" returned zero rows and every WC
-    # bet came back NO MATCH until it was verified live as "Fifa World Cup".
-    # An empty sub-type returns the whole sportType as a superset (verified
-    # live 2026-08-14 on this account: Tennis + "" → 72 rows spanning both ATP
-    # and WTA), so this config only has to be right about sportType.
+    # sportSubType is EMPTY on purpose — and as of 2026-08-26 that is no
+    # longer a guess. bone carried its first football board that day and both
+    # halves of the pair were probed live on this account:
+    #
+    #   sportType="Football", sportSubType=""                 → 8 rows
+    #   sportType="Football", sportSubType="College Football" → the same 8 rows
+    #   sub-type "NFL" / "Pro Football" / "Football"          → 0 rows
+    #
+    # So "Football" is the right sportType (it was unverifiable before only
+    # because bone carried no football at all), "College Football" is bone's
+    # real NCAAF label — the same convention as the verified "College
+    # Basketball" NCAAB entry — and there is no pro-football board to name
+    # yet. An empty sub-type returns the whole sportType as a superset (also
+    # verified 2026-08-14: Tennis + "" → 72 rows spanning both ATP and WTA),
+    # which is exactly why it stays empty here: "" already matches the college
+    # rows AND will pick up the NFL / preseason rows the moment bone posts
+    # them, under whatever label they turn out to carry. Pinning "College
+    # Football" would buy a narrower pool for NCAAF at the price of leaving
+    # NFL and NFL-PRESEASON aimed at a string nobody has seen.
     #
     # Cost of the superset: NFL and NCAAF rows share one candidate pool, and
     # football rotation numbers do collide across those leagues. That is only
@@ -103,15 +113,18 @@ SPORT_CONFIGS = {
     # userReference.mid, and the rotation path has not fired once in 7 days of
     # logs. A wrong sub-type label, by contrast, breaks every football bet.
     #
-    # ⚠️ sportType "Football" is itself UNVERIFIED — bone.ag has carried no
-    # football board at all since this was written (2026-08-14: Football, and
-    # every variant of it, returns 0 rows while Tennis/Golf/UFC return rows),
-    # so it could not be confirmed either way. The moment bone posts a football
-    # board, confirm it and pin the real sub-types if we want narrower pools:
+    # ...and the 2026-08-26 probe confirmed the rotation path stays unreached
+    # for football: bone GameNum 87487668 (Hawaii/Stanford, Team1RotNum 311)
+    # is exactly the `mid` APEX puts on our NCAAF market odds for that game,
+    # so the match resolves O(1) by GameNum.
+    #
+    # ⚠️ Still unobserved: PeriodNumber=1 football rows. Every one of the 8
+    # rows on that board was a full game, so the three 1H-* keys below are
+    # untested against a real half — they will simply find no row until bone
+    # posts one. Re-probe when a 1H football game or an NFL board appears:
     #   /api/debug-offering?sportType=Football&sportSubType=
-    # Empty → try "American Football" / "Pro Football" / whatever the site's
-    # own GetSportOffering payload uses, and correct it here (or via the
-    # SPORT_CONFIGS_BONE env override on the VM, no rebuild).
+    # Corrections can go in without a rebuild via the SPORT_CONFIGS_BONE env
+    # override on the VM.
     "NFL-PRESEASON":    {"sportType": "Football", "sportSubType": "", "period": 0},
     "NFL":              {"sportType": "Football", "sportSubType": "", "period": 0},
     "NCAAF":            {"sportType": "Football", "sportSubType": "", "period": 0},
