@@ -19,16 +19,24 @@ from config import (
     RAM_CHECK_INTERVAL,
     RAM_CRITICAL,
     OFFERING_URL,
+    ADD_TO_WAGER_URL,
+    SPORT_CONFIGS,
     BETTING_PROBE_ENABLED,
     BETTING_PROBE_URL,
     BETTING_PROBE_PAYLOAD,
     BETTING_PROBE_MIN_INTERVAL_S,
     BETTING_PROBE_MAX_INTERVAL_S,
+    WRITE_CANARY_ENABLED,
+    WRITE_CANARY_SPORT,
+    WRITE_CANARY_MIN_INTERVAL_S,
+    WRITE_CANARY_MAX_INTERVAL_S,
+    WRITE_CANARY_LOCK_WAIT_S,
+    RELOGIN_WARM_OFFERING,
     PENDING_WAGERS_URL,
     PENDING_WAGERS_PAYLOAD,
     TOKEN_ROTATION_PROBE_ENABLED,
 )
-from session import lock, _safe_relogin, kill_zombie_chromes
+from session import lock, wager_lock, _safe_relogin, kill_zombie_chromes
 from telegram import send_telegram_message
 
 # Refresh the book's JWT this many seconds BEFORE its `exp`, so a bet never
@@ -221,6 +229,183 @@ _HEALTH_CHECK_PAYLOAD = {
 }
 
 
+def _offering_payload(sport_type, sport_sub_type, game_num=None):
+    """GetSportOffering request body for one board."""
+    return {
+        "sportType": sport_type,
+        "sportSubType": sport_sub_type,
+        "wagerType": "Straight Bet",
+        "hoursAdjustment": 0,
+        "gameNum": game_num,
+        "parentGameNum": None,
+        "periodNumber": None,
+        "requestMode": None,
+        "teaserName": "",
+    }
+
+
+def _distinct_boards():
+    """Every unique (sportType, sportSubType) in SPORT_CONFIGS.
+
+    Several league codes share one board (F5-MLB rides MLB, all seven football
+    codes ride Football/""), so de-dupe or the warm-up repeats calls for free.
+    """
+    seen = []
+    for cfg in SPORT_CONFIGS.values():
+        key = (cfg["sportType"], cfg["sportSubType"])
+        if key not in seen:
+            seen.append(key)
+    return seen
+
+
+def _warm_offering_state():
+    """Register every configured board with a freshly logged-in session.
+
+    A new session answers GetSportOffering with Data:null until something asks
+    for that board, so without this the first bet after a relogin can find an
+    empty board and pay a second relogin to rescue itself (see
+    RELOGIN_WARM_OFFERING in config.py). Runs off the bet's critical path and
+    never raises — a failed warm-up just leaves the board as cold as it is today.
+
+    Reads driver/token per board rather than taking them as arguments: the sweep
+    spans ~3.5s and a bet-path relogin can rotate the JWT underneath it, which
+    would otherwise leave every remaining board warming with a dead token.
+    """
+    import session
+
+    if not RELOGIN_WARM_OFFERING or session.driver is None:
+        return
+    warmed, empty, failed = 0, 0, 0
+    t0 = time.time()
+    for sport_type, sport_sub_type in _distinct_boards():
+        try:
+            # Selenium drivers are not thread-safe and every other caller of
+            # timed_call_api holds `lock` (fetch_live_games, the health probe,
+            # bet_placer). Warming ran without it, and _safe_relogin has already
+            # cleared relogin_in_progress — and may have spawned
+            # _drain_pending_bets — by the time we get here, so a queued or live
+            # bet can be driving the same driver. Per-board rather than around
+            # the whole loop: the boards are independent, and holding it for the
+            # full ~3.5s would block bets longer than a cold board costs.
+            with lock:
+                _, resp, _ = timed_call_api(
+                    session.driver, session.current_token, OFFERING_URL,
+                    _offering_payload(sport_type, sport_sub_type),
+                )
+            d = json.loads(resp).get("d", {})
+            rows = ((d.get("Data") or {}).get("GameLines") or [])
+            if rows:
+                warmed += 1
+            else:
+                empty += 1
+        except Exception:
+            failed += 1
+    print(f"🔥 Offering warm-up ({time.time() - t0:.2f}s): "
+          f"{warmed} board(s) with rows, {empty} empty, {failed} failed")
+    report_log.emit("slow_step", kind="offering_warmup",
+                    boards_with_rows=warmed, boards_empty=empty,
+                    boards_failed=failed,
+                    elapsed_s=round(time.time() - t0, 3))
+
+
+def _write_canary():
+    """OPT-IN. AddToWager on a real game — the only call proven to surface a
+    DGS supersession kick (config.py has the full evidence trail).
+
+    Returns (kicked: bool, reason: str). Never raises: an unparseable or 500
+    response is inconclusive, not a takeover, so it can never start a relogin
+    storm. riskAmt/toWinAmt are 0 and no ProcessTicket follows, so nothing is
+    placed — but this DOES touch the server-side wager slip, which is why it is
+    off by default.
+    """
+    cfg = SPORT_CONFIGS.get(WRITE_CANARY_SPORT.upper())
+    if not cfg:
+        print(f"⚠️ Write canary: '{WRITE_CANARY_SPORT}' is not a SPORT_CONFIGS key — skipped")
+        return False, ""
+
+    # This mutates the server-side wager slip, so it has to respect the same
+    # lock a bet does — otherwise it can land between a bet's AddToWager and its
+    # ProcessTicket, the exact interleaving wager_lock exists to stop.
+    # session.bet_in_progress is only snapshotted at the top of the health
+    # cycle, so it is not sufficient on its own. Lock order is
+    # wager_lock -> lock, matching place_bet; the reverse order would deadlock.
+    # If a bet already holds it, skip the cycle — that bet surfaces any kick
+    # itself, which is the whole point of the canary.
+    if not wager_lock.acquire(timeout=WRITE_CANARY_LOCK_WAIT_S):
+        print("⏭️ Write canary skipped — a bet holds the wager lock")
+        return False, ""
+    try:
+        return _write_canary_locked(cfg)
+    finally:
+        wager_lock.release()
+
+
+def _write_canary_locked(cfg):
+    """Body of the canary, run with wager_lock already held.
+
+    Reads driver/token here rather than taking them from the call site: we may
+    have waited up to WRITE_CANARY_LOCK_WAIT_S for wager_lock, and the bet that
+    held it can have relogged in and rotated the JWT in that time. Probing with
+    the pre-wait token would come back SessionExpired, which the canary would
+    read as a live kick and answer with a relogin that queues incoming fills —
+    a self-inflicted outage in exactly the window it exists to protect. place_bet
+    has the same discipline: it reads session.current_token at each call, under
+    the lock.
+    """
+    import session
+
+    if session.driver is None:
+        return False, ""
+    try:
+        with lock:
+            _, resp, _ = timed_call_api(
+                session.driver, session.current_token, OFFERING_URL,
+                _offering_payload(cfg["sportType"], cfg["sportSubType"]),
+            )
+        rows = ((json.loads(resp).get("d", {}).get("Data") or {}).get("GameLines") or [])
+    except Exception as e:
+        print(f"⚠️ Write canary: offering fetch failed ({e}) — skipped")
+        return False, ""
+    if not rows:
+        # No game to probe against. Not evidence either way.
+        return False, ""
+
+    game = rows[0]
+    payload = {
+        "subWagerType": "S",
+        "gameNumber": game.get("GameNum"),
+        "periodNumber": game.get("PeriodNumber", 0),
+        "chosenTeamIdx": "1",
+        "riskAmt": 0,
+        "toWinAmt": 0,
+        "isLineUpdate": False,
+        "keepOpenPlay": False,
+    }
+    try:
+        with lock:
+            _, raw, dur = timed_call_api(
+                session.driver, session.current_token, ADD_TO_WAGER_URL, payload)
+        d = json.loads(raw).get("d", {})
+    except Exception as e:
+        print(f"⚠️ Write canary inconclusive (ignored): {e}")
+        return False, ""
+
+    msg = d.get("Message")
+    code = d.get("Code")
+    expired = d.get("SessionExpired")
+    kicked = bool(_looks_like_takeover(msg) or code == 5 or expired is True)
+    report_log.emit("write_canary", game_num=game.get("GameNum"),
+                    code=code, session_expired=expired,
+                    message=str(msg or "")[:120], kicked=kicked,
+                    elapsed_s=round(dur, 3))
+    if kicked:
+        reason = f"write canary: Code={code} SessionExpired={expired} Msg={str(msg)[:100]}"
+        print(f"☠️ Write canary caught the kick ({dur:.2f}s): {reason}")
+        return True, reason
+    print(f"✅ Write canary OK ({dur:.2f}s)")
+    return False, ""
+
+
 def session_health_check_loop():
     global health_check_running, last_health_check_time, last_health_check_status
     import session
@@ -228,6 +413,7 @@ def session_health_check_loop():
     health_check_running = True
     consecutive_failures = 0
     next_probe_at = 0.0  # write-gated probe fires on a randomized cadence
+    next_canary_at = 0.0  # write-side canary, same idea (opt-in, see config)
     # Age threshold for the next proactive relogin, re-jittered after each one.
     next_age_relogin_at = PROACTIVE_RELOGIN_S + random.uniform(
         -PROACTIVE_RELOGIN_JITTER_S, PROACTIVE_RELOGIN_JITTER_S)
@@ -237,6 +423,7 @@ def session_health_check_loop():
     while health_check_running:
         needs_relogin = False
         relogin_reason = ""
+        run_canary = False
 
         try:
             if session.relogin_in_progress or session.bet_in_progress:
@@ -258,6 +445,7 @@ def session_health_check_loop():
                     new_remaining = token_seconds_remaining(session.current_token)
                     last_health_check_status = f"PROACTIVE_REFRESH (new exp in {new_remaining}s)"
                     print(f"✅ Proactive token refresh OK — new token exp in {new_remaining}s (Amapola)")
+                    _warm_offering_state()
                 except Exception as e:
                     print(f"❌ Proactive token refresh failed: {e}")
                 time.sleep(HEALTH_CHECK_INTERVAL)
@@ -279,6 +467,7 @@ def session_health_check_loop():
                     _safe_relogin()
                     last_health_check_status = "PROACTIVE_AGE_REFRESH"
                     print("✅ Proactive age-based relogin OK (Amapola)")
+                    _warm_offering_state()
                 except Exception as e:
                     print(f"❌ Proactive age-based relogin failed: {e}")
                 next_age_relogin_at = PROACTIVE_RELOGIN_S + random.uniform(
@@ -371,6 +560,21 @@ def session_health_check_loop():
                             except Exception as probe_err:
                                 print(f"⚠️ Write-gated probe exception (ignored): {probe_err}")
 
+                        # ── Write-side canary (opt-in; the only proven detector) ──
+                        # Only DECIDE here — the call itself must happen after
+                        # this `with lock:` block releases. _write_canary takes
+                        # wager_lock and then `lock`, and `lock` is a plain
+                        # non-reentrant Lock, so invoking it from in here would
+                        # deadlock the health thread on its first enabled cycle
+                        # while pinning both locks and starving every bet.
+                        if (WRITE_CANARY_ENABLED and not needs_relogin
+                                and time.time() >= next_canary_at):
+                            next_canary_at = time.time() + random.uniform(
+                                WRITE_CANARY_MIN_INTERVAL_S,
+                                WRITE_CANARY_MAX_INTERVAL_S,
+                            )
+                            run_canary = True
+
                         # ── Token-rotation diagnostic (read-only, never raises) ──
                         # Does betamapola hand back a fresher token than we pin?
                         if TOKEN_ROTATION_PROBE_ENABLED:
@@ -418,6 +622,14 @@ def session_health_check_loop():
                         needs_relogin = True
                         relogin_reason = str(e)
 
+            # Canary runs with `lock` released (see the decision site above) so
+            # it can take wager_lock -> lock in the same order a bet does.
+            if run_canary and not needs_relogin:
+                canary_kicked, canary_reason = _write_canary()
+                if canary_kicked:
+                    needs_relogin = True
+                    relogin_reason = canary_reason
+
             if needs_relogin and not session.relogin_in_progress:
                 print(f"⚠️ Health check failed: {relogin_reason} → Proactive relogin (Amapola)")
                 try:
@@ -425,6 +637,7 @@ def session_health_check_loop():
                     consecutive_failures = 0
                     last_health_check_status = "RECOVERED"
                     print("✅ Proactive relogin successful (Amapola)")
+                    _warm_offering_state()
                     time.sleep(5)
                 except Exception as relogin_error:
                     print(f"❌ Proactive relogin failed: {relogin_error}")

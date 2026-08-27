@@ -151,18 +151,44 @@ def api_place_bet():
         return jsonify({"success": False, "message": f"tx_id {dup_ids[0]} already processed"}), 200
 
     # ── Book minimum gate ──
+    # betamapola quotes its minimum in TO-WIN units, not risk. The rejection
+    # reads "Below Minimum wager amount for 8.27 the limit is: 10", where 8.27
+    # is the to-win on a $22 risk at -266 — the risk cleared $10 and the bet was
+    # still refused. Gating on risk therefore lets every negative-odds bet whose
+    # to-win lands under the floor through to a full place attempt the book was
+    # always going to reject: 4 such misses in the 3 weeks to 2026-08-27, every
+    # one of them a heavy favourite.
+    #
+    # Football turns that from rare into routine. At the -110 both-sides default
+    # a $10 risk is only $9.09 to win, so the entire $10.00-$10.99 band fails,
+    # and a -300 moneyline needs $30 risk to clear a $10 to-win floor. Compute
+    # the to-win with the same helper the fill path uses and gate on that.
+    #
+    # Fall back to the risk-side check when the payload carries no usable odds:
+    # a wrong guess at the to-win would silently drop bets the book would have
+    # taken, and the old behaviour is the safer default there.
     try:
         amount = float(bet_to_place.get("amount"))
     except (TypeError, ValueError):
         amount = None
-    if amount is not None and amount < MIN_BET_AMOUNT:
-        print(f"⚠️ Ignoring bet below ${MIN_BET_AMOUNT:g} book minimum: ${amount:g}")
+    gate_odds = bet_to_place.get("odds") or bet_to_place.get("oddds")
+    gate_to_win = _calc_to_win(amount, gate_odds) if amount is not None else None
+    gate_value = gate_to_win if gate_to_win is not None else amount
+    if gate_value is not None and gate_value < MIN_BET_AMOUNT:
+        if gate_to_win is not None:
+            detail = (f"${amount:g} risk at {format_odds(gate_odds)} is only "
+                      f"${gate_to_win:g} to win")
+        else:
+            detail = f"${amount:g} risk (no odds on payload)"
+        print(f"⚠️ Ignoring bet below ${MIN_BET_AMOUNT:g} book minimum (to-win): {detail}")
         report_log.emit("bet_missed", req_id=req_id, tx_id=tx_id,
                         reason="below_book_minimum", amount=amount,
+                        odds=gate_odds, to_win=gate_to_win,
                         elapsed_s=round(time.time() - start_time, 3))
         return jsonify({
             "success": False,
-            "message": f"Bet amount ${amount:g} is below Amapola's ${MIN_BET_AMOUNT:g} minimum — ignored",
+            "message": (f"{detail} — below Amapola's ${MIN_BET_AMOUNT:g} "
+                        f"to-win minimum, ignored"),
         }), 200
 
     # ── Chrome readiness check ──
