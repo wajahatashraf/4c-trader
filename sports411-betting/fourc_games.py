@@ -45,6 +45,10 @@ def fetch_fourcaster_games(league):
             "live": bool(g.get("live", False)),
             "home_name": home.get("longName"),
             "away_name": away.get("longName"),
+            # Participant ids, so a caller can bind the SIDE by id instead of by
+            # name — see side_for_participant().
+            "home_id": str(home.get("id") or ""),
+            "away_id": str(away.get("id") or ""),
             "event_name": g.get("eventName"),
         })
     return out
@@ -118,4 +122,22 @@ def _by_id(games, gid):
     for g in games:
         if str(g.get("id")) == gid:
             return g
+    return None
+
+
+def side_for_participant(fourc_game, participant_id):
+    """Map a 4Casters participant id to the bot's team value, or None.
+
+    Names bind the GAME (matcher.py); ids bind the SIDE. A participant id can't
+    be flipped by a naming difference or by a home/away convention disagreeing
+    between two boards, so a caller that knows which participant it must back
+    should send that rather than "home"/"visitor".
+    """
+    pid = str(participant_id or "").strip()
+    if not pid:
+        return None
+    if pid == str(fourc_game.get("home_id") or ""):
+        return "home"
+    if pid == str(fourc_game.get("away_id") or ""):
+        return "visitor"
     return None

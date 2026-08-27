@@ -9,7 +9,7 @@ from flask import Flask, request, jsonify
 
 import session
 from bet_placer import place_bet
-from fourc_games import find_fourcaster_game
+from fourc_games import find_fourcaster_game, side_for_participant
 from game_matcher import match_game_with_retry, fetch_live_games
 from monitors import *
 from odds import format_odds
@@ -94,6 +94,32 @@ def api_place_bet():
                 "newOdds": None,
                 "time_taken": round(elapsed, 2),
             }), 404
+
+        # Bind the side by participant id when the caller sent one. Names pick
+        # the game; ids pick the side — a side flip is the expensive mistake.
+        participant_id = (bet_to_place or {}).get("participant_id")
+        if isinstance(bet_to_place, dict) and participant_id and not bet_to_place.get("team"):
+            side = side_for_participant(fourc_game, participant_id)
+            if not side:
+                msg = (
+                    f"participant {participant_id} is not on 4C game "
+                    f"{payload['fourc_game_id']} ({fourc_game.get('away_name')} @ "
+                    f"{fourc_game.get('home_name')}) — not guessing a side"
+                )
+                print(f"❌ {msg}")
+                elapsed = time.time() - start_time
+                send_no_game_notification(payload, [{"error": msg}], time_taken=elapsed)
+                return jsonify({
+                    "is_game_matched": True,
+                    "success": False,
+                    "message": msg,
+                    "mismatch": [{"error": msg}],
+                    "oddsDifferent": False,
+                    "newOdds": None,
+                    "time_taken": round(elapsed, 2),
+                }), 422
+            bet_to_place["team"] = side
+            print(f"🔗 participant {participant_id} → team {side}")
 
         payload["_fourc_game"] = fourc_game
         payload.setdefault(

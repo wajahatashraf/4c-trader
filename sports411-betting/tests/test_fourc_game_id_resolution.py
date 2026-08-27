@@ -20,6 +20,23 @@ sys.path.insert(0, ROOT)
 from matcher import resolve_s411_game, tolerance_for  # noqa: E402
 
 GAME_MATCHER_PY = os.path.join(ROOT, "game_matcher.py")
+FOURC_GAMES_PY = os.path.join(ROOT, "fourc_games.py")
+
+
+def _load_fn(path, name, ns=None):
+    """Exec one top-level function out of `path` without importing the module
+    (fourc_games pulls in requests, game_matcher pulls in selenium)."""
+    with open(path, "r") as f:
+        tree = ast.parse(f.read(), filename=path)
+    fn = next((n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == name), None)
+    assert fn is not None, f"{name} not found in {path}"
+    scope = dict(ns or {})
+    scope.setdefault("print", print)
+    exec(compile(ast.Module(body=[fn], type_ignores=[]), path, "exec"), scope)
+    return scope[name]
+
+
+side_for_participant = _load_fn(FOURC_GAMES_PY, "side_for_participant")
 
 
 def _load_resolve_match_id():
@@ -50,8 +67,10 @@ def s411(idgm, away, home, gmdt="20260624", gmtm="18:45:00", uuid=None):
             "uuid": uuid or f"UUID-{idgm}"}
 
 
-def fourc(gid, away, home, start="2026-06-24T22:45:00Z", league="MLB"):
-    return {"id": gid, "away_name": away, "home_name": home, "start": start, "league": league}
+def fourc(gid, away, home, start="2026-06-24T22:45:00Z", league="MLB",
+          home_id="P-HOME", away_id="P-AWAY"):
+    return {"id": gid, "away_name": away, "home_name": home, "start": start, "league": league,
+            "home_id": home_id, "away_id": away_id}
 
 
 CASES = []
@@ -199,6 +218,30 @@ def test_legacy_payload_without_any_4c_fields_is_untouched():
     match_id, err = _resolve_match_id({"match_id": 111}, _board_map(games), {})
     assert err is None
     assert match_id == "111"
+
+
+# ── side binding by participant id ──────────────────────────────────────────
+
+@case
+def test_participant_id_binds_the_side():
+    g = fourc("g1", "Boston Red Sox", "New York Yankees")
+    assert side_for_participant(g, "P-HOME") == "home"
+    assert side_for_participant(g, "P-AWAY") == "visitor"
+
+
+@case
+def test_unknown_participant_is_none_not_a_guess():
+    g = fourc("g1", "Boston Red Sox", "New York Yankees")
+    assert side_for_participant(g, "P-SOMEONE-ELSE") is None
+    assert side_for_participant(g, "") is None
+    assert side_for_participant(g, None) is None
+
+
+@case
+def test_participant_ids_compare_as_strings():
+    g = fourc("g1", "A", "B", home_id="123", away_id="456")
+    assert side_for_participant(g, 123) == "home"
+    assert side_for_participant(g, "456") == "visitor"
 
 
 if __name__ == "__main__":
