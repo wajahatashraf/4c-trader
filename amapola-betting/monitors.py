@@ -402,6 +402,7 @@ def session_health_check_loop():
     while health_check_running:
         needs_relogin = False
         relogin_reason = ""
+        run_canary = False
 
         try:
             if session.relogin_in_progress or session.bet_in_progress:
@@ -539,21 +540,19 @@ def session_health_check_loop():
                                 print(f"⚠️ Write-gated probe exception (ignored): {probe_err}")
 
                         # ── Write-side canary (opt-in; the only proven detector) ──
-                        # Unlike the probe above this is a real AddToWager, so it
-                        # is gated behind WRITE_CANARY_ENABLED and shares the
-                        # loop's bet_in_progress guard.
+                        # Only DECIDE here — the call itself must happen after
+                        # this `with lock:` block releases. _write_canary takes
+                        # wager_lock and then `lock`, and `lock` is a plain
+                        # non-reentrant Lock, so invoking it from in here would
+                        # deadlock the health thread on its first enabled cycle
+                        # while pinning both locks and starving every bet.
                         if (WRITE_CANARY_ENABLED and not needs_relogin
                                 and time.time() >= next_canary_at):
                             next_canary_at = time.time() + random.uniform(
                                 WRITE_CANARY_MIN_INTERVAL_S,
                                 WRITE_CANARY_MAX_INTERVAL_S,
                             )
-                            canary_kicked, canary_reason = _write_canary(
-                                session.driver, session.current_token
-                            )
-                            if canary_kicked:
-                                needs_relogin = True
-                                relogin_reason = canary_reason
+                            run_canary = True
 
                         # ── Token-rotation diagnostic (read-only, never raises) ──
                         # Does betamapola hand back a fresher token than we pin?
@@ -601,6 +600,16 @@ def session_health_check_loop():
                         last_health_check_status = f"EXCEPTION: {e}"
                         needs_relogin = True
                         relogin_reason = str(e)
+
+            # Canary runs with `lock` released (see the decision site above) so
+            # it can take wager_lock -> lock in the same order a bet does.
+            if run_canary and not needs_relogin:
+                canary_kicked, canary_reason = _write_canary(
+                    session.driver, session.current_token
+                )
+                if canary_kicked:
+                    needs_relogin = True
+                    relogin_reason = canary_reason
 
             if needs_relogin and not session.relogin_in_progress:
                 print(f"⚠️ Health check failed: {relogin_reason} → Proactive relogin (Amapola)")
