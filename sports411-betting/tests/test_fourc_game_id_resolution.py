@@ -1,0 +1,214 @@
+"""Standalone tests for `fourc_game_id` → Sports411 idgm resolution.
+
+game_matcher.py imports selenium (via browser/session), which isn't installed in
+CI/dev here, so `_resolve_match_id` is loaded out of the shipped source by AST
+and exec'd against the real `matcher` helpers — the test stays pinned to the
+code that runs in production rather than a copy of it. `matcher` itself imports
+cleanly (pytz + config only).
+
+Run:  python3 tests/test_fourc_game_id_resolution.py
+"""
+
+import ast
+import os
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.join(HERE, "..")
+sys.path.insert(0, ROOT)
+
+from matcher import resolve_s411_game, tolerance_for  # noqa: E402
+
+GAME_MATCHER_PY = os.path.join(ROOT, "game_matcher.py")
+
+
+def _load_resolve_match_id():
+    """Extract `_resolve_match_id` from game_matcher.py and exec it against the
+    real matcher helpers."""
+    with open(GAME_MATCHER_PY, "r") as f:
+        tree = ast.parse(f.read(), filename=GAME_MATCHER_PY)
+
+    fn = next(
+        (n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "_resolve_match_id"),
+        None,
+    )
+    assert fn is not None, "_resolve_match_id not found in game_matcher.py"
+
+    ns = {"resolve_s411_game": resolve_s411_game, "tolerance_for": tolerance_for, "print": print}
+    exec(compile(ast.Module(body=[fn], type_ignores=[]), GAME_MATCHER_PY, "exec"), ns)
+    return ns["_resolve_match_id"]
+
+
+_resolve_match_id = _load_resolve_match_id()
+
+
+# ── fixtures ────────────────────────────────────────────────────────────────
+# Sports411 stamps gmdt/gmtm in US Eastern; 2026-06-24 18:45 ET == 22:45 UTC.
+
+def s411(idgm, away, home, gmdt="20260624", gmtm="18:45:00", uuid=None):
+    return {"idgm": idgm, "vtm": away, "htm": home, "gmdt": gmdt, "gmtm": gmtm,
+            "uuid": uuid or f"UUID-{idgm}"}
+
+
+def fourc(gid, away, home, start="2026-06-24T22:45:00Z", league="MLB"):
+    return {"id": gid, "away_name": away, "home_name": home, "start": start, "league": league}
+
+
+CASES = []
+
+
+def case(fn):
+    CASES.append(fn)
+    return fn
+
+
+# ── resolve_s411_game ───────────────────────────────────────────────────────
+
+@case
+def test_exact_match():
+    board = [s411("111", "Boston Red Sox", "New York Yankees")]
+    game, reason = resolve_s411_game(fourc("g1", "Boston Red Sox", "New York Yankees"), board,
+                                     tolerance_minutes=tolerance_for("MLB"))
+    assert reason is None, reason
+    assert game["idgm"] == "111"
+
+
+@case
+def test_start_skew_inside_tolerance_matches():
+    # Sports411 says 19:05 ET (23:05 UTC), 4C says 22:45 UTC — 20 min, under MLB's 30.
+    board = [s411("111", "Boston Red Sox", "New York Yankees", gmtm="19:05:00")]
+    game, reason = resolve_s411_game(fourc("g1", "Boston Red Sox", "New York Yankees"), board,
+                                     tolerance_minutes=tolerance_for("MLB"))
+    assert reason is None, reason
+    assert game["idgm"] == "111"
+
+
+@case
+def test_start_skew_outside_tolerance_refused():
+    # 19:45 ET (23:45 UTC) vs 22:45 UTC — 60 min, over MLB's 30.
+    board = [s411("111", "Boston Red Sox", "New York Yankees", gmtm="19:45:00")]
+    game, reason = resolve_s411_game(fourc("g1", "Boston Red Sox", "New York Yankees"), board,
+                                     tolerance_minutes=tolerance_for("MLB"))
+    assert game is None
+    assert "tolerance" in reason and "60 min" in reason, reason
+
+
+@case
+def test_two_games_in_window_is_ambiguous_not_a_coin_flip():
+    board = [
+        s411("111", "Boston Red Sox", "New York Yankees", gmtm="18:45:00"),
+        s411("222", "Boston Red Sox", "New York Yankees", gmtm="18:55:00"),
+    ]
+    game, reason = resolve_s411_game(fourc("g1", "Boston Red Sox", "New York Yankees"), board,
+                                     tolerance_minutes=tolerance_for("MLB"))
+    assert game is None
+    assert "ambiguous" in reason, reason
+
+
+@case
+def test_doubleheader_hours_apart_still_resolves():
+    board = [
+        s411("111", "Boston Red Sox", "New York Yankees", gmtm="13:05:00"),
+        s411("222", "Boston Red Sox", "New York Yankees", gmtm="18:45:00"),
+    ]
+    game, reason = resolve_s411_game(fourc("g1", "Boston Red Sox", "New York Yankees"), board,
+                                     tolerance_minutes=tolerance_for("MLB"))
+    assert reason is None, reason
+    assert game["idgm"] == "222"
+
+
+@case
+def test_team_alias_bridges_naming_differences():
+    board = [s411("333", "Korea Republic", "Iran Islamic Republic",
+                  gmdt="20260624", gmtm="18:45:00")]
+    game, reason = resolve_s411_game(
+        fourc("g2", "South Korea", "Iran", league="WORLD-CUP"), board,
+        tolerance_minutes=tolerance_for("WORLD-CUP"))
+    assert reason is None, reason
+    assert game["idgm"] == "333"
+
+
+@case
+def test_no_name_match_says_so():
+    board = [s411("111", "Chicago Cubs", "St. Louis Cardinals")]
+    game, reason = resolve_s411_game(fourc("g1", "Boston Red Sox", "New York Yankees"), board,
+                                     tolerance_minutes=tolerance_for("MLB"))
+    assert game is None
+    assert "no Sports411 game named" in reason, reason
+
+
+@case
+def test_unparseable_4c_start_refused():
+    board = [s411("111", "Boston Red Sox", "New York Yankees")]
+    game, reason = resolve_s411_game(fourc("g1", "Boston Red Sox", "New York Yankees", start=""),
+                                     board, tolerance_minutes=tolerance_for("MLB"))
+    assert game is None
+    assert "start time" in reason, reason
+
+
+# ── _resolve_match_id precedence ────────────────────────────────────────────
+
+def _board_map(games):
+    return {g["idgm"]: g for g in games}
+
+
+@case
+def test_fourc_game_resolves_to_idgm():
+    games = [s411("111", "Boston Red Sox", "New York Yankees")]
+    payload = {"_fourc_game": fourc("g1", "Boston Red Sox", "New York Yankees")}
+    match_id, err = _resolve_match_id(payload, _board_map(games), {})
+    assert err is None, err
+    assert match_id == "111"
+
+
+@case
+def test_explicit_match_id_wins_over_fourc_game():
+    games = [s411("111", "Boston Red Sox", "New York Yankees"),
+             s411("999", "Chicago Cubs", "St. Louis Cardinals")]
+    payload = {"match_id": "999", "_fourc_game": fourc("g1", "Boston Red Sox", "New York Yankees")}
+    match_id, err = _resolve_match_id(payload, _board_map(games), {})
+    assert err is None, err
+    assert match_id == "999"
+
+
+@case
+def test_uuid_wins_over_fourc_game():
+    games = [s411("111", "Boston Red Sox", "New York Yankees"),
+             s411("999", "Chicago Cubs", "St. Louis Cardinals")]
+    payload = {"uuid": "uuid-999", "_fourc_game": fourc("g1", "Boston Red Sox", "New York Yankees")}
+    match_id, err = _resolve_match_id(payload, _board_map(games), {"UUID-999": "999"})
+    assert err is None, err
+    assert match_id == "999"
+
+
+@case
+def test_unresolvable_fourc_game_is_an_error_not_a_fallback():
+    games = [s411("999", "Chicago Cubs", "St. Louis Cardinals")]
+    payload = {"_fourc_game": fourc("g1", "Boston Red Sox", "New York Yankees")}
+    match_id, err = _resolve_match_id(payload, _board_map(games), {})
+    assert match_id == ""
+    assert err is not None
+    # "not found" is what makes match_game_with_retry stop retrying immediately.
+    assert "not found" in err["error"], err
+    assert err["fourc_game_id"] == "g1"
+
+
+@case
+def test_legacy_payload_without_any_4c_fields_is_untouched():
+    games = [s411("111", "Boston Red Sox", "New York Yankees")]
+    match_id, err = _resolve_match_id({"match_id": 111}, _board_map(games), {})
+    assert err is None
+    assert match_id == "111"
+
+
+if __name__ == "__main__":
+    failed = 0
+    for fn in CASES:
+        try:
+            fn()
+            print(f"✅ {fn.__name__}")
+        except AssertionError as e:
+            failed += 1
+            print(f"❌ {fn.__name__}: {e}")
+    print(f"\n{len(CASES) - failed}/{len(CASES)} passed")
+    sys.exit(1 if failed else 0)

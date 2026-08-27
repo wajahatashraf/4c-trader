@@ -185,7 +185,12 @@ def send_no_game_notification(payload, mismatch_data, time_taken=None):
         print("🔆 Aggregator bet — no game found, skipping notification")
         return
 
-    match_id = payload.get("match_id", "unknown")
+    match_id = (
+        payload.get("match_id")
+        or payload.get("uuid")
+        or payload.get("fourc_game_id")
+        or "unknown"
+    )
     bet_to_place = payload.get("bet_to_place", {})
 
     bet_type = bet_to_place.get("type", "").upper()

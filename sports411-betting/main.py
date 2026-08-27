@@ -9,6 +9,7 @@ from flask import Flask, request, jsonify
 
 import session
 from bet_placer import place_bet
+from fourc_games import find_fourcaster_game
 from game_matcher import match_game_with_retry, fetch_live_games
 from monitors import *
 from odds import format_odds
@@ -54,6 +55,53 @@ def api_place_bet():
     if tx_id is not None and tx_id in session.already_processed_txids:
         print(f"⚠️ Duplicate tx_id rejected: {tx_id}")
         return jsonify({"success": False, "message": f"tx_id {tx_id} already processed"}), 200
+
+    # ── 4Casters game identity (resolved ONCE, off the retry loop) ──
+    # A caller that only knows a 4C gameID sends `fourc_game_id` + `league`.
+    # The 4C board lookup happens HERE — cached, and outside the bet lock — so
+    # match_game can pair that game against each freshly fetched Sports411
+    # schedule without another 4C round trip inside the retry loop.
+    if payload.get("fourc_game_id") and not payload.get("match_id") and not payload.get("uuid"):
+        league = (
+            payload.get("league") or (bet_to_place or {}).get("sport_name") or ""
+        ).strip().upper()
+        if not league:
+            return jsonify({
+                "success": False,
+                "message": "fourc_game_id requires `league` (or bet_to_place.sport_name)",
+            }), 400
+
+        try:
+            fourc_game = find_fourcaster_game(payload["fourc_game_id"], league)
+        except Exception as e:
+            print(f"❌ 4C board fetch failed for {league}: {e}")
+            return jsonify({
+                "success": False,
+                "message": f"could not fetch the 4Casters {league} board: {e}",
+            }), 502
+
+        if not fourc_game:
+            msg = f"4C game {payload['fourc_game_id']} is not on the {league} board"
+            print(f"❌ {msg}")
+            elapsed = time.time() - start_time
+            send_no_game_notification(payload, [{"error": msg}], time_taken=elapsed)
+            return jsonify({
+                "is_game_matched": False,
+                "success": False,
+                "message": msg,
+                "mismatch": [{"error": msg}],
+                "oddsDifferent": False,
+                "newOdds": None,
+                "time_taken": round(elapsed, 2),
+            }), 404
+
+        payload["_fourc_game"] = fourc_game
+        payload.setdefault(
+            "team_names",
+            f"{fourc_game.get('away_name')} @ {fourc_game.get('home_name')}",
+        )
+        if isinstance(bet_to_place, dict):
+            bet_to_place.setdefault("sport_name", league)
 
     # ── Serialize: only one bet processed at a time ──
     with session.bet_lock:
@@ -121,7 +169,7 @@ def _handle_no_game(payload, mismatch, time_taken):
                 break
 
     # Display identifier for notifications
-    display_id = match_id_val or payload_uuid or "unknown"
+    display_id = match_id_val or payload_uuid or payload.get("fourc_game_id") or "unknown"
 
     if odds_mismatch_entry:
         m = odds_mismatch_entry
@@ -209,7 +257,7 @@ def api_matched_games():
     Match Sports411 schedule games to 4Casters games by team + start time.
     Query param: ?league=MLB (or WORLD-CUP). Omit to do both. Read-only.
     """
-    from fourc_games import fetch_fourcaster_games
+    from fourc_games import fetch_fourcaster_games_cached
     from matcher import match_games, tolerance_for
 
     requested = request.args.get("league", "").upper()
@@ -219,7 +267,7 @@ def api_matched_games():
     for lg in leagues:
         try:
             s411_games, _ = fetch_live_games(sport=lg)
-            fourc_games = fetch_fourcaster_games(lg)
+            fourc_games = fetch_fourcaster_games_cached(lg)
             matched, s411_unmatched, fourc_unmatched = match_games(
                 list(s411_games.values()), fourc_games, tolerance_minutes=tolerance_for(lg)
             )

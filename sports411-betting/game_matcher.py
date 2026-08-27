@@ -8,6 +8,7 @@ import time
 
 from browser import timed_call_api
 from config import SCHEDULE_URL, SPORT_VALUES, SPORT_ALIASES
+from matcher import resolve_s411_game, tolerance_for
 from odds import format_odds, odds_within_tolerance, extract_line_data, find_matching_line, extract_from_line
 from session import lock, relogin, create_new_driver, get_driver_generation
 
@@ -138,25 +139,73 @@ def fetch_live_games(sport=None):
 #  MATCH SINGLE GAME
 # ═══════════════════════════════════════════════════════════════
 
-def match_game(payload, live_games, uuid_index=None):
-    """Match payload to a live game. Returns (game, None) or (None, mismatches)."""
-    print("🔎 Matching payload:", payload)
+def _resolve_match_id(payload, live_games, uuid_index=None, quiet=False):
+    """Resolve the payload's game identity to a Sports411 idgm.
+
+    Precedence: `uuid` → `match_id` → `fourc_game_id`. The last one is resolved
+    against the schedule that was JUST fetched, using the same team-name +
+    start-time rules /api/matched-games reports on, so a caller that only knows
+    a 4Casters game id never has to carry Sports411 identifiers.
+
+    Returns (match_id, error_dict | None). An identity that cannot be resolved is
+    an error — never a fallback to some other game on the board.
+    """
+    def say(msg):
+        if not quiet:
+            print(msg)
 
     match_id = payload.get("match_id")
     match_id = str(match_id) if match_id is not None else ""
     payload_uuid = (payload.get("uuid") or "").strip().upper()
-    bet_to_place = payload.get("bet_to_place", {})
-    is_aggregator_bet = payload.get("is_aggregator_bet", False)
 
     # ── Resolve UUID to match_id if provided ──
     if payload_uuid and uuid_index:
         resolved_id = uuid_index.get(payload_uuid)
-        if resolved_id:
-            print(f"🔗 UUID {payload_uuid} → resolved to match_id {resolved_id}")
-            match_id = resolved_id
-        else:
-            print(f"❌ No game found with UUID: {payload_uuid}")
-            return None, [{"error": f"UUID {payload_uuid} not found in live data", "uuid": payload_uuid}]
+        if not resolved_id:
+            say(f"❌ No game found with UUID: {payload_uuid}")
+            return "", {"error": f"UUID {payload_uuid} not found in live data", "uuid": payload_uuid}
+        say(f"🔗 UUID {payload_uuid} → resolved to match_id {resolved_id}")
+        return resolved_id, None
+
+    if match_id:
+        return match_id, None
+
+    # ── Resolve a 4Casters game id by team name + start time ──
+    fourc_game = payload.get("_fourc_game")
+    if fourc_game:
+        sg, reason = resolve_s411_game(
+            fourc_game,
+            list(live_games.values()),
+            tolerance_minutes=tolerance_for(fourc_game.get("league")),
+        )
+        if not sg:
+            say(f"❌ 4C game {fourc_game.get('id')} not matched: {reason}")
+            return "", {
+                "error": f"4C game {fourc_game.get('id')} not found on the Sports411 board: {reason}",
+                "fourc_game_id": fourc_game.get("id"),
+                "teams": [fourc_game.get("away_name"), fourc_game.get("home_name")],
+            }
+        resolved_id = str(sg.get("idgm"))
+        say(
+            f"🔗 4C game {fourc_game.get('id')} "
+            f"({fourc_game.get('away_name')} @ {fourc_game.get('home_name')}) "
+            f"→ match_id {resolved_id}"
+        )
+        return resolved_id, None
+
+    return match_id, None
+
+
+def match_game(payload, live_games, uuid_index=None):
+    """Match payload to a live game. Returns (game, None) or (None, mismatches)."""
+    print("🔎 Matching payload:", payload)
+
+    bet_to_place = payload.get("bet_to_place", {})
+    is_aggregator_bet = payload.get("is_aggregator_bet", False)
+
+    match_id, identity_error = _resolve_match_id(payload, live_games, uuid_index)
+    if identity_error:
+        return None, [identity_error]
 
     game = live_games.get(match_id)
     if not game:
@@ -268,14 +317,10 @@ def match_game_with_retry(payload, max_retries=3):
 
             last_mismatch = mismatches
 
-            # Resolve effective match_id (could come from UUID)
-            raw_match_id = payload.get("match_id")
-            effective_match_id = str(raw_match_id) if raw_match_id is not None else ""
-            payload_uuid = (payload.get("uuid") or "").strip().upper()
-            if payload_uuid and uuid_index:
-                resolved = uuid_index.get(payload_uuid)
-                if resolved:
-                    effective_match_id = resolved
+            # Resolve effective match_id (could come from uuid or fourc_game_id)
+            effective_match_id, _ = _resolve_match_id(
+                payload, live_games, uuid_index, quiet=True
+            )
 
             if effective_match_id in live_games:
                 last_game = live_games[effective_match_id]

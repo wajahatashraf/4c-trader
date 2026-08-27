@@ -44,6 +44,12 @@ FOURCASTERS_TOKEN = os.getenv(
     "6e72e1feb75049e8cfd746062fb088a32c57a6dfb57d60cf92e93bb05293d00944ca483d01d6d3b4dab37149cd53e705d57c45ef939588248e3aea146a6c047d96442cb578412216828ec60f0b505e7140243c80742ad53e12f5bd11066e87ad44abdba6b110421edd0d94bff7160a0e92d3c3fabc1116fe67476f45d6378060",
 )
 
+# How long (seconds) a league's 4Casters board is reused before it is refetched.
+# The place-bet path resolves `fourc_game_id` against this board; a miss forces
+# one immediate refetch regardless of the TTL (see fourc_games.find_fourcaster_game),
+# so this only bounds how stale a HIT may be.
+FOURCASTERS_GAMES_TTL = int(os.getenv("FOURCASTERS_GAMES_TTL", "45"))
+
 # Timezone Sports411 stamps its schedule (gmdt/gmtm) in — US Eastern.
 SPORTS411_TZ = "America/New_York"
 

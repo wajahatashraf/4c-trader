@@ -148,3 +148,51 @@ def match_games(s411_games, fourc_games, tolerance_minutes=DEFAULT_TOLERANCE_MIN
     s411_unmatched = [_s411_brief(sg, ss) for si, (sg, ss, _) in enumerate(s_entries) if si not in used_s]
     fourc_unmatched = [_fourc_brief(fg) for fi, (fg, _fs, _) in enumerate(f_entries) if fi not in used_f]
     return matched, s411_unmatched, fourc_unmatched
+
+
+def resolve_s411_game(fourc_game, s411_games, tolerance_minutes=DEFAULT_TOLERANCE_MINUTES):
+    """Resolve ONE 4Casters game to its Sports411 schedule game.
+
+    Returns (game, None) or (None, reason). Same rules as `match_games`, applied
+    to a single game: pair on the canonical (away, home) tuple and require the
+    starts to agree within tolerance. Anything ambiguous — two schedule games
+    with the same matchup inside the window — is refused rather than guessed:
+    a wrong pairing bets the wrong game, which is worse than not betting.
+    """
+    fs = parse_iso_utc(fourc_game.get("start"))
+    if fs is None:
+        return None, "4C game has no parseable start time"
+
+    fk = (canon_team(fourc_game.get("away_name")), canon_team(fourc_game.get("home_name")))
+    matchup = f"{fk[0]} @ {fk[1]}"
+    tol = tolerance_minutes * 60
+
+    named, within = [], []
+    for sg in s411_games:
+        if (canon_team(sg.get("vtm")), canon_team(sg.get("htm"))) != fk:
+            continue
+        ss = s411_start_utc(sg)
+        if ss is None:
+            continue
+        skew = abs((fs - ss).total_seconds())
+        named.append(skew)
+        if skew <= tol:
+            within.append((skew, sg))
+
+    if not named:
+        return None, f"no Sports411 game named {matchup}"
+
+    if not within:
+        return None, (
+            f"closest {matchup} starts {round(min(named) / 60)} min from the 4C start "
+            f"(tolerance {tolerance_minutes} min)"
+        )
+
+    if len(within) > 1:
+        skews = ", ".join(str(round(s / 60)) for s, _ in sorted(within, key=lambda p: p[0]))
+        return None, (
+            f"{len(within)} Sports411 games match {matchup} within {tolerance_minutes} min "
+            f"(skews: {skews} min) — ambiguous"
+        )
+
+    return within[0][1], None
