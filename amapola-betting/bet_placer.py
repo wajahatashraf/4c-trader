@@ -10,13 +10,15 @@ from contextlib import contextmanager
 
 import report_log
 from browser import timed_call_api, refresh_page
-from config import PROCESS_TICKET_URL, ADD_TO_WAGER_URL, MIN_BET_AMOUNT
+from config import (
+    PROCESS_TICKET_URL, ADD_TO_WAGER_URL, MIN_BET_AMOUNT, WAGER_LOCK_TIMEOUT_S,
+)
 from game_matcher import match_game_with_retry
 from odds import (
     normalize_team, extract_line_data, format_odds, odds_within_tolerance,
     extract_max_wager_limit,
 )
-from session import lock, relogin
+from session import lock, wager_lock, relogin
 from telegram import (
     send_bet_success_notification, send_bet_failure_notification,
     send_bet_lower_limit_notification,
@@ -175,6 +177,35 @@ def _calculate_to_win(risk_amount, american_odds):
 
 def place_bet(game, bet_to_place, attempt=1, max_attempts=3,
               start_time=None, is_aggregator_bet=False, retries_attempted=None):
+    """Serialize the whole placement flow, then run it.
+
+    AddToWager and ProcessTicket are two calls against one server-side wager
+    slip, so they have to be atomic with respect to other bets — see wager_lock
+    in session.py. Re-entrant, so the retry helpers and the max-wager cascade
+    re-enter freely on the same thread and keep holding it across a relogin.
+    """
+    t0 = time.time()
+    if not wager_lock.acquire(timeout=WAGER_LOCK_TIMEOUT_S):
+        waited = time.time() - t0
+        print(f"⏳ Wager lock still held after {waited:.1f}s — abandoning bet")
+        report_log.emit("slow_step", kind="wager_lock_timeout",
+                        elapsed_s=round(waited, 3))
+        return {"success": False,
+                "error": f"another bet held the wager lock for {waited:.1f}s"}
+    try:
+        waited = time.time() - t0
+        if waited > 0.1:
+            print(f"⏳ Waited {waited:.2f}s for the wager lock")
+            report_log.emit("slow_step", kind="wager_lock_wait",
+                            elapsed_s=round(waited, 3))
+        return _place_bet_locked(game, bet_to_place, attempt, max_attempts,
+                                 start_time, is_aggregator_bet, retries_attempted)
+    finally:
+        wager_lock.release()
+
+
+def _place_bet_locked(game, bet_to_place, attempt=1, max_attempts=3,
+                      start_time=None, is_aggregator_bet=False, retries_attempted=None):
     """
     Place a bet on Amapola via a single ProcessTicket call.
     """

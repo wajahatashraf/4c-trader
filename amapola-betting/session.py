@@ -30,6 +30,19 @@ wgbs_value = None
 last_login_time = None
 lock = threading.Lock()
 relogin_lock = threading.Lock()
+# Serializes the AddToWager -> ProcessTicket pair. `lock` above only guards a
+# single API call, which is not enough: AddToWager registers a line in the
+# book's server-side wager slip and ProcessTicket then submits, so two bets
+# interleaving between those two calls share slip state. Re-entrant because the
+# retry helpers (_relogin_and_retry & co.) re-enter place_bet on the same
+# thread, and the max-wager cascade nests place_bet inside place_bet.
+#
+# Concurrency here is real, not hypothetical: _drain_pending_bets() replays
+# queued bets from a background thread while a live request can be mid-flight.
+# The seeder has only ever sent football-free, sequential traffic (the 9-bet
+# burst on 2026-08-09 was ~5s apart), so this has not bitten yet — a full NFL
+# slate is the first time many games move at once.
+wager_lock = threading.RLock()
 relogin_in_progress = False
 bet_in_progress = False
 already_processed_txids = []
