@@ -233,6 +233,10 @@ WRITE_CANARY_ENABLED = os.environ.get("AMAPOLA_WRITE_CANARY", "false").lower() i
 WRITE_CANARY_SPORT = os.environ.get("AMAPOLA_WRITE_CANARY_SPORT", "NFL")
 WRITE_CANARY_MIN_INTERVAL_S = float(os.getenv("AMAPOLA_WRITE_CANARY_MIN_INTERVAL_S", "45"))
 WRITE_CANARY_MAX_INTERVAL_S = float(os.getenv("AMAPOLA_WRITE_CANARY_MAX_INTERVAL_S", "90"))
+# The canary writes to the wager slip, so it takes session.wager_lock like a
+# real bet does. It is only a probe: if a bet already holds the lock, skip this
+# cycle rather than queue behind it — that bet will surface any kick itself.
+WRITE_CANARY_LOCK_WAIT_S = float(os.getenv("AMAPOLA_WRITE_CANARY_LOCK_WAIT_S", "5"))
 
 # ── Post-relogin offering warm-up ──
 # A freshly logged-in session has no offering state registered, so the first

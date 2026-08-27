@@ -30,12 +30,13 @@ from config import (
     WRITE_CANARY_SPORT,
     WRITE_CANARY_MIN_INTERVAL_S,
     WRITE_CANARY_MAX_INTERVAL_S,
+    WRITE_CANARY_LOCK_WAIT_S,
     RELOGIN_WARM_OFFERING,
     PENDING_WAGERS_URL,
     PENDING_WAGERS_PAYLOAD,
     TOKEN_ROTATION_PROBE_ENABLED,
 )
-from session import lock, _safe_relogin, kill_zombie_chromes
+from session import lock, wager_lock, _safe_relogin, kill_zombie_chromes
 from telegram import send_telegram_message
 
 # Refresh the book's JWT this many seconds BEFORE its `exp`, so a bet never
@@ -272,10 +273,19 @@ def _warm_offering_state(driver, token):
     t0 = time.time()
     for sport_type, sport_sub_type in _distinct_boards():
         try:
-            _, resp, _ = timed_call_api(
-                driver, token, OFFERING_URL,
-                _offering_payload(sport_type, sport_sub_type),
-            )
+            # Selenium drivers are not thread-safe and every other caller of
+            # timed_call_api holds `lock` (fetch_live_games, the health probe,
+            # bet_placer). Warming ran without it, and _safe_relogin has already
+            # cleared relogin_in_progress — and may have spawned
+            # _drain_pending_bets — by the time we get here, so a queued or live
+            # bet can be driving the same driver. Per-board rather than around
+            # the whole loop: the boards are independent, and holding it for the
+            # full ~3.5s would block bets longer than a cold board costs.
+            with lock:
+                _, resp, _ = timed_call_api(
+                    driver, token, OFFERING_URL,
+                    _offering_payload(sport_type, sport_sub_type),
+                )
             d = json.loads(resp).get("d", {})
             rows = ((d.get("Data") or {}).get("GameLines") or [])
             if rows:
@@ -306,11 +316,32 @@ def _write_canary(driver, token):
     if not cfg:
         print(f"⚠️ Write canary: '{WRITE_CANARY_SPORT}' is not a SPORT_CONFIGS key — skipped")
         return False, ""
+
+    # This mutates the server-side wager slip, so it has to respect the same
+    # lock a bet does — otherwise it can land between a bet's AddToWager and its
+    # ProcessTicket, the exact interleaving wager_lock exists to stop.
+    # session.bet_in_progress is only snapshotted at the top of the health
+    # cycle, so it is not sufficient on its own. Lock order is
+    # wager_lock -> lock, matching place_bet; the reverse order would deadlock.
+    # If a bet already holds it, skip the cycle — that bet surfaces any kick
+    # itself, which is the whole point of the canary.
+    if not wager_lock.acquire(timeout=WRITE_CANARY_LOCK_WAIT_S):
+        print("⏭️ Write canary skipped — a bet holds the wager lock")
+        return False, ""
     try:
-        _, resp, _ = timed_call_api(
-            driver, token, OFFERING_URL,
-            _offering_payload(cfg["sportType"], cfg["sportSubType"]),
-        )
+        return _write_canary_locked(driver, token, cfg)
+    finally:
+        wager_lock.release()
+
+
+def _write_canary_locked(driver, token, cfg):
+    """Body of the canary, run with wager_lock already held."""
+    try:
+        with lock:
+            _, resp, _ = timed_call_api(
+                driver, token, OFFERING_URL,
+                _offering_payload(cfg["sportType"], cfg["sportSubType"]),
+            )
         rows = ((json.loads(resp).get("d", {}).get("Data") or {}).get("GameLines") or [])
     except Exception as e:
         print(f"⚠️ Write canary: offering fetch failed ({e}) — skipped")
@@ -331,7 +362,8 @@ def _write_canary(driver, token):
         "keepOpenPlay": False,
     }
     try:
-        _, raw, dur = timed_call_api(driver, token, ADD_TO_WAGER_URL, payload)
+        with lock:
+            _, raw, dur = timed_call_api(driver, token, ADD_TO_WAGER_URL, payload)
         d = json.loads(raw).get("d", {})
     except Exception as e:
         print(f"⚠️ Write canary inconclusive (ignored): {e}")
