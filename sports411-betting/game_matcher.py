@@ -186,6 +186,12 @@ def _resolve_match_id(payload, live_games, uuid_index=None, quiet=False):
                 "teams": [fourc_game.get("away_name"), fourc_game.get("home_name")],
             }
         resolved_id = str(sg.get("idgm"))
+        # Write it back: downstream code keys the odds-mismatch classifier and
+        # the notifications off payload["match_id"], so without this a
+        # fourc_game_id request that FOUND its game but lost on odds would be
+        # reported as "no matching game" (404, oddsDifferent: false) instead of
+        # the odds move it actually was.
+        payload["match_id"] = resolved_id
         say(
             f"🔗 4C game {fourc_game.get('id')} "
             f"({fourc_game.get('away_name')} @ {fourc_game.get('home_name')}) "

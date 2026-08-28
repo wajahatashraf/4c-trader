@@ -181,6 +181,36 @@ def test_fourc_game_resolves_to_idgm():
 
 
 @case
+def test_resolved_idgm_is_written_back_onto_the_payload():
+    # Downstream code (the odds-mismatch classifier, the notifications) keys off
+    # payload["match_id"]; without the write-back a fourc-addressed request that
+    # found its game but lost on odds reads as "no matching game".
+    games = [s411("111", "Boston Red Sox", "New York Yankees")]
+    payload = {"_fourc_game": fourc("g1", "Boston Red Sox", "New York Yankees")}
+    _resolve_match_id(payload, _board_map(games), {})
+    assert payload["match_id"] == "111"
+
+
+@case
+def test_failed_resolution_writes_nothing_back():
+    games = [s411("999", "Chicago Cubs", "St. Louis Cardinals")]
+    payload = {"_fourc_game": fourc("g1", "Boston Red Sox", "New York Yankees")}
+    _resolve_match_id(payload, _board_map(games), {})
+    assert "match_id" not in payload
+
+
+@case
+def test_dockerfile_ships_every_module_main_imports():
+    """The image copies a hardcoded file list; a module missing from it is a
+    ModuleNotFoundError at container start, not a test failure here."""
+    import re
+    root_files = {f for f in os.listdir(ROOT) if f.endswith(".py")}
+    copied = set(re.findall(r"^COPY (\S+\.py) \.", open(os.path.join(ROOT, "Dockerfile")).read(), re.M))
+    missing = sorted(root_files - copied)
+    assert not missing, f"Dockerfile does not COPY: {missing}"
+
+
+@case
 def test_explicit_match_id_wins_over_fourc_game():
     games = [s411("111", "Boston Red Sox", "New York Yankees"),
              s411("999", "Chicago Cubs", "St. Louis Cardinals")]
