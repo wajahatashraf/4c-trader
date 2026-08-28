@@ -376,22 +376,65 @@ def test_european_club_aliases():
 @case
 def test_catalogue_finds_a_game_on_an_unmapped_board():
     import catalog
-    catalog._state["index"] = {}
-    catalog.build_index(lambda ids: {"777": s411("777", "Sport Huancayo", "Sporting Cristal")},
-                        ids=["12809"])
+    catalog._state["ids"] = {"/en/sports/soccer/south-america/peru-liga-1/": "12809"}
+    catalog.build_index(
+        lambda ids: {"777": dict(s411("777", "Sport Huancayo", "Sporting Cristal"), idlg="12809")},
+        ids=["12809"])
     entry, why = catalog.find(fourc("g1", "Sport Huancayo", "Sporting Cristal",
                                     league="PERU-LIGA-1"))
     assert why is None, why
     assert entry["idgm"] == "777"
-    # The board id comes back too — that is what the bet path fetches.
-    assert entry["idlg"] == "0" or entry["idlg"] is not None
+    assert entry["idlg"] == "12809"
+
+
+@case
+def test_full_game_never_lands_on_the_first_half_board():
+    """The same matchup sits on game-lines AND 1st-halves with identical teams
+    and start. Picking by team pair alone put a CFL full game on board 12146,
+    the 1st-half board — a wrong bet, not a missed one."""
+    import catalog
+    catalog._state["ids"] = {
+        "/en/sports/football/cfl/game-lines/": "12145",
+        "/en/sports/football/cfl/1st-halves/": "12146",
+    }
+    boards = {
+        "100": dict(s411("100", "Montreal Alouettes", "Winnipeg Blue Bombers"), idlg="12145"),
+        "200": dict(s411("200", "Montreal Alouettes", "Winnipeg Blue Bombers"), idlg="12146"),
+    }
+    catalog.build_index(lambda ids: boards, ids=["12145", "12146"])
+
+    full, why = catalog.find(fourc("g1", "Montreal Alouettes", "Winnipeg Blue Bombers",
+                                   league="CFL"))
+    assert why is None, why
+    assert full["idlg"] == "12145", "full game must take the game-lines board"
+
+    half, why = catalog.find(fourc("g1", "1H Montreal Alouettes", "1H Winnipeg Blue Bombers",
+                                   league="1H-CFL"))
+    assert why is None, why
+    assert half["idlg"] == "12146", "1H must take the 1st-halves board"
+
+
+@case
+def test_no_board_for_the_period_is_refused_not_substituted():
+    import catalog
+    catalog._state["ids"] = {"/en/sports/football/cfl/game-lines/": "12145"}
+    catalog.build_index(
+        lambda ids: {"100": dict(s411("100", "Montreal Alouettes", "Winnipeg Blue Bombers"),
+                                 idlg="12145")},
+        ids=["12145"])
+    entry, why = catalog.find(fourc("g1", "1H Montreal Alouettes", "1H Winnipeg Blue Bombers",
+                                    league="1H-CFL"))
+    assert entry is None
+    assert "none covers 1H" in why, why
 
 
 @case
 def test_catalogue_refuses_a_same_name_game_at_the_wrong_time():
     import catalog
+    catalog._state["ids"] = {"/en/sports/soccer/south-america/peru-liga-1/": "12809"}
     catalog.build_index(
-        lambda ids: {"777": s411("777", "Sport Huancayo", "Sporting Cristal", gmtm="09:00:00")},
+        lambda ids: {"777": dict(s411("777", "Sport Huancayo", "Sporting Cristal",
+                                      gmtm="09:00:00"), idlg="12809")},
         ids=["12809"])
     entry, why = catalog.find(fourc("g1", "Sport Huancayo", "Sporting Cristal",
                                     league="PERU-LIGA-1"))

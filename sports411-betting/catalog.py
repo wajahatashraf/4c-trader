@@ -142,19 +142,65 @@ def build_index(fetch, ids=None):
         if not key:
             continue
         start = s411_start_utc(g)
-        index[key] = {
+        # A matchup appears on SEVERAL boards — game lines, 1st halves, 2nd
+        # halves, 1st 5 innings — with the same two teams and the same start.
+        # Keyed on the pair alone the last one indexed wins, and a full-game
+        # hedge lands on the 1st-half board: a wrong bet, not a missed one. So
+        # keep every candidate and let the lookup pick by period.
+        index.setdefault(key, []).append({
             "idgm": str(idgm),
             "idlg": str(g.get("idlg", "")),
+            "kind": board_kind(str(g.get("idlg", ""))),
             "start_utc": start.isoformat() if start else None,
             "away": g.get("vtm"),
             "home": g.get("htm"),
-        }
+        })
 
     with _state_lock:
         _state["index"] = index
         _state["built_at"] = time.time()
-        _state["boards"] = len({e["idlg"] for e in index.values()})
-    return len(index)
+        _state["boards"] = len({e["idlg"] for entries in index.values() for e in entries})
+    return sum(len(v) for v in index.values())
+
+
+# 4C names a period league by prefix (1H-NCAAF, F5-MLB); the site names the
+# board by slug. Both reduce to the same handful of kinds.
+_KIND_BY_SLUG = (
+    ("1st-halves", "1H"),
+    ("2nd-halves", "2H"),
+    ("1st-5-innings", "F5"),
+    ("quarters", "Q"),
+    ("game-lines", "FULL"),
+    ("/mls/", "FULL"),
+)
+
+_KIND_BY_LEAGUE_PREFIX = (("1H-", "1H"), ("2H-", "2H"), ("F5-", "F5"))
+
+
+def board_kind(league_id):
+    """What period a board covers, from the slug it was discovered under."""
+    with _state_lock:
+        slugs = [s for s, i in _state["ids"].items() if str(i) == str(league_id)]
+    for slug in slugs:
+        # Ids seeded from SPORT_VALUES carry the 4C league name, not a site
+        # slug, so read the period off the league prefix instead — otherwise
+        # 1H-NFL would look like a full-game board.
+        if slug.startswith("config:"):
+            return wanted_kind(slug.split(":", 1)[1])
+        for needle, kind in _KIND_BY_SLUG:
+            if needle in slug:
+                return kind
+    # A league page with no period marker in its slug is the full game — that is
+    # how every soccer competition is listed.
+    return "FULL" if slugs else "?"
+
+
+def wanted_kind(league):
+    lg = (league or "").upper()
+    for prefix, kind in _KIND_BY_LEAGUE_PREFIX:
+        if lg.startswith(prefix):
+            return kind
+    return "FULL"
 
 
 def index_key(away, home):
@@ -175,13 +221,32 @@ def find(fourc_game):
         return None, "4C game has no usable team names"
 
     with _state_lock:
-        entry = _state["index"].get(key)
+        candidates = list(_state["index"].get(key, []))
         age = time.time() - _state["built_at"] if _state["built_at"] else None
 
-    if not entry:
+    if not candidates:
         return None, f"no game named {key.replace('|', ' @ ')} on any board" + (
             f" (index {int(age)}s old)" if age else " (index never built)"
         )
+
+    # Pick the board covering the period the 4C league is for. Never fall back
+    # to "some other board with the same teams": a full-game fill hedged on the
+    # 1st-half board is a wrong bet.
+    want = wanted_kind(fourc_game.get("league"))
+    matching = [c for c in candidates if c["kind"] == want]
+    if not matching:
+        kinds = ", ".join(sorted({c["kind"] for c in candidates}))
+        return None, (
+            f"{key.replace('|', ' @ ')} is on {len(candidates)} board(s) ({kinds}) "
+            f"but none covers {want}"
+        )
+    if len(matching) > 1:
+        boards = ", ".join(sorted(c["idlg"] for c in matching))
+        return None, (
+            f"{key.replace('|', ' @ ')} matches {len(matching)} {want} boards "
+            f"({boards}) — ambiguous"
+        )
+    entry = matching[0]
 
     fs = parse_iso_utc(fourc_game.get("start"))
     ss = parse_iso_utc(entry["start_utc"]) if entry.get("start_utc") else None
@@ -202,7 +267,8 @@ def status():
         return {
             "league_ids": len(_state["ids"]),
             "quarantined": dict(_state["quarantined"]),
-            "indexed_games": len(_state["index"]),
+            "indexed_games": sum(len(v) for v in _state["index"].values()),
+            "distinct_matchups": len(_state["index"]),
             "boards": _state["boards"],
             "built_at": _state["built_at"],
             "age_seconds": round(time.time() - _state["built_at"], 1) if _state["built_at"] else None,
