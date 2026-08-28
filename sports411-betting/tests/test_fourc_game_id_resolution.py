@@ -317,6 +317,32 @@ def test_gross_up_rounds_to_cents():
     assert bet["amount"] == 25.56  # 23.45 * 1.09 = 25.5605
 
 
+# ── league / sport configuration ────────────────────────────────────────────
+
+@case
+def test_football_and_soccer_are_configured_from_the_verified_capture():
+    from config import SPORT_VALUES, SPORT_META
+
+    assert SPORT_VALUES["NFL"] == "1"
+    assert SPORT_VALUES["1H-NFL"] == "104"
+    assert SPORT_VALUES["EPL"] == "10003"
+
+    # categoryDesc/IdRealSport are per-SPORT and go into the Bet object.
+    assert SPORT_META["NFL"] == {"categoryDesc": "FOOTBALL", "idspt": "NFL", "IdRealSport": 2}
+    assert SPORT_META["EPL"]["IdRealSport"] == 1
+    assert SPORT_META["WORLD-CUP"]["categoryDesc"] == "SOCCER"
+
+
+@case
+def test_no_league_claims_support_without_a_board_to_fetch():
+    """Every SPORT_META entry needs a SPORT_VALUES id — metadata for a league
+    the bot cannot fetch is dead config that reads as support."""
+    from config import SPORT_VALUES, SPORT_META
+
+    orphans = sorted(set(SPORT_META) - set(SPORT_VALUES))
+    assert not orphans, f"SPORT_META without a league id: {orphans}"
+
+
 if __name__ == "__main__":
     failed = 0
     for fn in CASES:

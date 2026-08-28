@@ -75,22 +75,54 @@ USEFREEPLAYS_URL = "https://be.sports411.ag/gateway/BetslipProxy.aspx/UseFreePla
 # NBA game lines = "3", NBA 1st halves = "202"
 # WORLD-CUP = "12641" (FIFA World Cup match lines, idsport=SOC; the other
 #   World Cup regions are futures/props on idsport TNT/MU and are not game lines)
+# NFL "1", NFL 1st halves "104", English club soccer "10003" — read off a
+#   logged-in session's GetSchedule requests (HAR capture, 2026-08-28).
+# STILL MISSING: NCAAF, and whichever other soccer leagues the betcris seeder
+#   seeds (MLS, LA-LIGA). A league absent here is REFUSED by the hedge road
+#   (see main.py) rather than silently fetching the wrong board — use
+#   GET /api/leagues?ids=<candidate> to find its id.
 SPORT_VALUES = {
     "NBA": "3",
+    # The id was documented in the comment above but never listed, so 1H-NBA
+    # had metadata and no board to fetch.
+    "1H-NBA": "202",
     "NHL": "7",
     "MLB": "5",
     "ATP": "15961",
     "WTA": "15958",
     "WORLD-CUP": "12641",
+    "NFL": "1",
+    "1H-NFL": "104",
+    # The English board carries Premier League plus cup fixtures; pairing is by
+    # team name + start time, so the extras simply never match.
+    "EPL": "10003",
 }
 
 SPORT_ALIASES = {
 }
 
 # ── Sport metadata ──
+# `categoryDesc` + `IdRealSport` go into the Bet object at SendBets and are
+# per-SPORT, not per-league. A league missing from here falls back to
+# BASKETBALL/7 in bet_placer — wrong values on the money path — so anything
+# added to SPORT_VALUES wants an entry here too.
+#
+# FOOTBALL=2 and SOCCER=1 verified from betslip payloads (HAR, 2026-08-28);
+# BASKETBALL=7 was already here. Baseball/hockey/tennis ids are still unknown,
+# which is why MLB/NHL/ATP/WTA are absent — they have been riding the
+# basketball fallback.
+#
+# Account limits seen in the same capture: PlayerLimit $10,000, per-game
+# Limit $1,000 (multiplier 2.0). Hedges are the fill's win, so $10–$120 —
+# nowhere near either ceiling.
 SPORT_META = {
     "NBA": {"categoryDesc": "BASKETBALL", "idspt": "NBA", "IdRealSport": 7},
     "1H-NBA": {"categoryDesc": "BASKETBALL", "idspt": "NBA", "IdRealSport": 7},
+    "NFL": {"categoryDesc": "FOOTBALL", "idspt": "NFL", "IdRealSport": 2},
+    "1H-NFL": {"categoryDesc": "FOOTBALL", "idspt": "NFL", "IdRealSport": 2},
+    "EPL": {"categoryDesc": "SOCCER", "idspt": "SOC", "IdRealSport": 1},
+    # Was riding the basketball fallback despite being a soccer book.
+    "WORLD-CUP": {"categoryDesc": "SOCCER", "idspt": "SOC", "IdRealSport": 1},
 }
 
 # ── Background monitor settings ──
