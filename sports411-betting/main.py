@@ -3,7 +3,9 @@
 # Flask app — thin layer with endpoints only
 # ─────────────────────────────────────────────────────────────
 
+import json
 import time
+
 import psutil
 from flask import Flask, request, jsonify
 
@@ -339,6 +341,57 @@ def api_matched_games():
             out[lg] = {"error": str(e)}
 
     return jsonify(out)
+
+
+@app.route("/api/site-menu", methods=["GET"])
+def api_site_menu():
+    """READ-ONLY probe of the site's own league navigation.
+
+    Board ids cannot be range-scanned: GetSchedule zeroes the WHOLE response if
+    any id in the list is invalid ("1,2,999999" -> 0 games), so an unknown
+    league's id has to come from the site the way a person would find it — the
+    menu. This dumps the raw candidates so the resolver can be built against
+    what the page actually exposes.
+    """
+    import session
+    from session import lock, create_new_driver
+
+    js = r"""
+    const out = {href: location.href, anchors: [], idAttrs: [], globals: []};
+    document.querySelectorAll('a[href]').forEach(a => {
+      const h = a.getAttribute('href') || '';
+      if (/\/sports?\//i.test(h) || /league/i.test(h)) {
+        out.anchors.push({href: h, text: (a.textContent || '').trim().slice(0, 60),
+                          id: a.id || null, cls: (a.className || '').slice(0, 60)});
+      }
+    });
+    document.querySelectorAll('*').forEach(el => {
+      for (const at of el.attributes || []) {
+        if (/idlg|leagueid|data-league|lid/i.test(at.name)) {
+          out.idAttrs.push({tag: el.tagName, attr: at.name, val: at.value,
+                            text: (el.textContent || '').trim().slice(0, 50)});
+        }
+      }
+    });
+    for (const k of Object.keys(window)) {
+      if (/league|menu|sport|nav|tree/i.test(k)) {
+        let t = typeof window[k];
+        out.globals.push({key: k, type: t});
+      }
+    }
+    out.anchors = out.anchors.slice(0, 400);
+    out.idAttrs = out.idAttrs.slice(0, 400);
+    return JSON.stringify(out);
+    """
+
+    try:
+        with lock:
+            if session.driver is None:
+                create_new_driver()
+            raw = session.driver.execute_script(js)
+        return jsonify(json.loads(raw))
+    except Exception as e:
+        return jsonify({"error": str(e)}), 502
 
 
 @app.route("/api/leagues", methods=["GET"])
