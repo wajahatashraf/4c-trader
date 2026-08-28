@@ -466,6 +466,39 @@ def api_catalog():
         return jsonify({"error": str(e)}), 502
 
 
+@app.route("/api/catalog/find", methods=["GET"])
+def api_catalog_find():
+    """READ-ONLY: resolve a 4C game the way a hedge would, without betting.
+
+    ?fourc_game_id=<id>&league=<4C code>. This is the whole bet-path resolution
+    minus the wager, so a league can be proven bettable before any money moves
+    — and when a hedge fails, it says which half broke.
+    """
+    game_id = request.args.get("fourc_game_id")
+    league = (request.args.get("league") or "").strip().upper()
+    if not game_id or not league:
+        return jsonify({"error": "pass ?fourc_game_id=..&league=.."}), 400
+
+    try:
+        fourc_game = find_fourcaster_game(game_id, league)
+    except Exception as e:
+        return jsonify({"error": f"4C board fetch failed: {e}"}), 502
+    if not fourc_game:
+        return jsonify({"error": f"4C game {game_id} not on the {league} board"}), 404
+
+    mapped = SPORT_VALUES.get(league)
+    entry, why = catalog.find(fourc_game)
+    return jsonify({
+        "fourc": {"id": fourc_game.get("id"), "away": fourc_game.get("away_name"),
+                  "home": fourc_game.get("home_name"), "start": fourc_game.get("start")},
+        "sport_values_id": mapped,
+        "catalogue": entry,
+        "catalogue_miss_reason": why,
+        "resolvable": bool(mapped or entry),
+        "route": "SPORT_VALUES" if mapped else ("catalogue" if entry else "none"),
+    })
+
+
 @app.route("/api/catalog/discover", methods=["POST"])
 def api_catalog_discover():
     """Learn league ids from the site's own navigation.
