@@ -384,12 +384,44 @@ def api_site_menu():
     return JSON.stringify(out);
     """
 
+    # The configured MAIN_URL currently lands on /en/not-found/, so the menu has
+    # to be read from a page that actually exists. Try candidates in order and
+    # report each, rather than assuming any one of them is right.
+    requested = request.args.get("path")
+    candidates = [requested] if requested else [
+        "/en/sports/football/nfl/game-lines/",
+        "/en/sports/",
+        "/en/",
+        "/",
+    ]
+
+    results = []
     try:
         with lock:
             if session.driver is None:
                 create_new_driver()
-            raw = session.driver.execute_script(js)
-        return jsonify(json.loads(raw))
+            original = session.driver.current_url
+
+            for path in candidates:
+                url = "https://be.sports411.ag" + path
+                try:
+                    session.driver.get(url)
+                    time.sleep(2.5)
+                    raw = json.loads(session.driver.execute_script(js))
+                    raw["requested"] = url
+                    results.append(raw)
+                    if raw.get("anchors") or raw.get("idAttrs"):
+                        break
+                except Exception as e:
+                    results.append({"requested": url, "error": str(e)[:200]})
+
+            # Put the driver back where the betting code expects it.
+            try:
+                session.driver.get(original)
+            except Exception:
+                pass
+
+        return jsonify({"tried": results})
     except Exception as e:
         return jsonify({"error": str(e)}), 502
 
