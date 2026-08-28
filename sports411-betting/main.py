@@ -374,7 +374,7 @@ def api_site_menu():
         }
       }
     });
-    out.anchors = out.anchors.slice(0, 1500);
+    out.anchors = out.anchors.slice(0, 6000);
     out.idAttrs = out.idAttrs.slice(0, 1500);
     out.html = document.documentElement.outerHTML.slice(0, 400000);
     return JSON.stringify(out);
@@ -400,6 +400,21 @@ def api_site_menu():
                 try:
                     session.driver.get(url)
                     time.sleep(3)
+                    # The nav renders lazily: a collapsed sport contributes no
+                    # league anchors at all, which is why a first read saw only
+                    # the four expanded sports. Expand every category, then every
+                    # region inside it, before collecting.
+                    for _ in range(2):
+                        session.driver.execute_script(
+                            "document.querySelectorAll('a[href^=\"#cat_\"]')"
+                            ".forEach(a => a.click());"
+                        )
+                        time.sleep(2.5)
+                        session.driver.execute_script(
+                            "document.querySelectorAll('a[href^=\"#region_\"]')"
+                            ".forEach(a => a.click());"
+                        )
+                        time.sleep(2.5)
                     raw = json.loads(session.driver.execute_script(js))
                     raw["requested"] = url
                     results.append(raw)
