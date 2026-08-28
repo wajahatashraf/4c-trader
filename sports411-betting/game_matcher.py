@@ -26,6 +26,62 @@ def _ensure_list(obj):
     return [obj]
 
 
+def _schedule_payload(leagues_id_list):
+    """The GetSchedule request body for one `LeaguesIdList` value."""
+    return {
+        "o": {
+            "BORequestData": {
+                "BOParameters": {
+                    "BORt": {},
+                    "LeaguesIdList": leagues_id_list,
+                    "LanguageId": "0",
+                    "LineStyle": "E",
+                    "LinkDeriv": "true",
+                    "ScheduleType": "american",
+                }
+            }
+        }
+    }
+
+
+def probe_leagues(leagues_id_list=""):
+    """READ-ONLY: ask GetSchedule for `leagues_id_list` and report what came
+    back, grouped by the games' own `idlg`.
+
+    This exists to discover `LeaguesIdList` ids. SPORT_VALUES was hand-built
+    from ids read off the site (NBA 3, NHL 7, MLB 5, WORLD-CUP 12641), and a
+    league missing from it has no board to fetch — so hedges for it cannot
+    match. Point this at a candidate id (or "" to see what the account returns
+    by default) and read the ids straight off the response.
+    """
+    import session
+
+    with lock:
+        if session.driver is None:
+            create_new_driver()
+
+        _, resp, duration = timed_call_api(session.driver, SCHEDULE_URL, _schedule_payload(leagues_id_list))
+
+    games, _ = _parse_schedule_response(resp)
+
+    by_league = {}
+    for g in games.values():
+        key = str(g.get("idlg", "?"))
+        entry = by_league.setdefault(
+            key, {"idlg": key, "idspt": g.get("idspt"), "games": 0, "sample": None}
+        )
+        entry["games"] += 1
+        if entry["sample"] is None:
+            entry["sample"] = f'{g.get("vtm", "?")} @ {g.get("htm", "?")}'
+
+    return {
+        "requested": leagues_id_list,
+        "duration_s": round(duration, 2),
+        "total_games": len(games),
+        "leagues": sorted(by_league.values(), key=lambda e: -e["games"]),
+    }
+
+
 def _parse_schedule_response(resp_text):
     """
     Parse the Sports411 GetSchedule response and return a flat dict of games:
@@ -97,20 +153,7 @@ def fetch_live_games(sport=None):
             sports_to_fetch = SPORT_VALUES
 
         for sport_name, league_id in sports_to_fetch.items():
-            payload = {
-                "o": {
-                    "BORequestData": {
-                        "BOParameters": {
-                            "BORt": {},
-                            "LeaguesIdList": league_id,
-                            "LanguageId": "0",
-                            "LineStyle": "E",
-                            "LinkDeriv": "true",
-                            "ScheduleType": "american"
-                        }
-                    }
-                }
-            }
+            payload = _schedule_payload(league_id)
 
             try:
                 _, resp, duration = timed_call_api(session.driver, SCHEDULE_URL, payload)

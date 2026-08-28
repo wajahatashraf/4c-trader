@@ -15,7 +15,7 @@ from monitors import *
 from odds import format_odds
 from session import create_new_driver
 from telegram import *
-from config import HEALTH_CHECK_INTERVAL
+from config import HEALTH_CHECK_INTERVAL, SPORT_META, SPORT_VALUES
 from scheduler import start_scheduler, _is_active_hours, _now_central, START_HOUR, STOP_HOUR
 
 app = Flask(__name__)
@@ -70,6 +70,31 @@ def api_place_bet():
                 "success": False,
                 "message": "fourc_game_id requires `league` (or bet_to_place.sport_name)",
             }), 400
+
+        # A league absent from SPORT_VALUES has no Sports411 board to fetch, so
+        # the game could never match — and bet_placer would fall back to
+        # basketball metadata for it. Refuse it here, loudly, rather than
+        # burning three GetSchedule round trips to fail anyway.
+        if league not in SPORT_VALUES:
+            msg = (
+                f"league {league} is not configured for Sports411 "
+                f"(known: {', '.join(sorted(SPORT_VALUES))}) — add its LeaguesIdList "
+                f"id to SPORT_VALUES and its metadata to SPORT_META"
+            )
+            print(f"❌ {msg}")
+            return jsonify({
+                "is_game_matched": False,
+                "success": False,
+                "message": msg,
+                "mismatch": [{"error": msg}],
+                "oddsDifferent": False,
+                "newOdds": None,
+                "time_taken": round(time.time() - start_time, 2),
+            }), 422
+
+        if league not in SPORT_META:
+            print(f"⚠️ {league} has no SPORT_META entry — the wager will be built "
+                  f"with NBA/basketball metadata")
 
         try:
             fourc_game = find_fourcaster_game(payload["fourc_game_id"], league)
@@ -314,6 +339,24 @@ def api_matched_games():
             out[lg] = {"error": str(e)}
 
     return jsonify(out)
+
+
+@app.route("/api/leagues", methods=["GET"])
+def api_leagues():
+    """READ-ONLY league-id discovery: ?ids=<LeaguesIdList> (default empty).
+
+    A league missing from SPORT_VALUES has no board to fetch, so hedges for it
+    can never match — this is how you find its id without hand-reading the site.
+    """
+    from game_matcher import probe_leagues
+
+    try:
+        return jsonify({
+            "configured": SPORT_VALUES,
+            "probe": probe_leagues(request.args.get("ids", "")),
+        })
+    except Exception as e:
+        return jsonify({"error": str(e)}), 502
 
 
 @app.route("/api/health-status", methods=["GET"])

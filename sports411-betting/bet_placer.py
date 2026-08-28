@@ -9,7 +9,10 @@ import time
 import uuid as uuid_lib
 
 from browser import timed_call_api, get_session_id, extract_rtqname
-from config import WAGER_URL, SETRT_URL, GETMAXRISK_URL, USEFREEPLAYS_URL, USER_ID, SPORT_META
+from config import (
+    WAGER_URL, SETRT_URL, GETMAXRISK_URL, USEFREEPLAYS_URL, USER_ID, SPORT_META,
+    ACTION_GROSS_UP,
+)
 from game_matcher import fetch_live_games
 from odds import format_odds, odds_within_tolerance, extract_line_data, calculate_win, find_matching_line, extract_from_line, normalize_team
 from session import lock, relogin, get_driver_generation
@@ -31,6 +34,33 @@ def _ensure_list(obj):
     if isinstance(obj, list):
         return obj
     return [obj]
+
+
+def apply_action_gross_up(bet_to_place, gross_up=None):
+    """Gross a requested ACTION up to the wager that buys it, in place.
+
+    This is a 90% action account: callers ask for the action they want and this
+    turns it into face value (ACTION_GROSS_UP, 1.09 by default — "$100 of action
+    needs $109 bet"). Callers never have to know the account's rate.
+
+    IDEMPOTENT, and that matters: `place_bet` recurses on retry with the same
+    dict, so a plain multiply would compound to 1.09^attempt. The originally
+    requested action is stashed under `_requested_action` and the wager is always
+    derived from THAT, never from the current amount.
+    """
+    rate = ACTION_GROSS_UP if gross_up is None else gross_up
+
+    if "_requested_action" not in bet_to_place:
+        bet_to_place["_requested_action"] = float(bet_to_place.get("amount", 0) or 0)
+
+    requested = float(bet_to_place["_requested_action"])
+    grossed = round(requested * rate, 2)
+
+    if grossed != bet_to_place.get("amount"):
+        print(f"💵 action ${requested} → wager ${grossed} (x{rate}, 90% action account)")
+
+    bet_to_place["amount"] = grossed
+    return bet_to_place
 
 
 # Sports411 play-type codes embedded in betId: {idgm}_{idlg}_{play}_{fam}_{idx}
@@ -429,6 +459,8 @@ def place_bet(game, bet_to_place, attempt=1, max_attempts=3,
 
     bet_type = (bet_to_place.get("type") or "").lower()
     team = (bet_to_place.get("team") or "").lower()
+
+    apply_action_gross_up(bet_to_place)
     amount = float(bet_to_place.get("amount", 0))
     sport_name = bet_to_place.get("sport_name", "NBA").upper()
 

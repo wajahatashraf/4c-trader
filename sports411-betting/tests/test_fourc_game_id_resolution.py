@@ -37,6 +37,9 @@ def _load_fn(path, name, ns=None):
 
 
 side_for_participant = _load_fn(FOURC_GAMES_PY, "side_for_participant")
+apply_action_gross_up = _load_fn(
+    os.path.join(ROOT, "bet_placer.py"), "apply_action_gross_up", {"ACTION_GROSS_UP": 1.09}
+)
 
 
 def _load_resolve_match_id():
@@ -272,6 +275,46 @@ def test_participant_ids_compare_as_strings():
     g = fourc("g1", "A", "B", home_id="123", away_id="456")
     assert side_for_participant(g, 123) == "home"
     assert side_for_participant(g, "456") == "visitor"
+
+
+# ── 90% action account ──────────────────────────────────────────────────────
+
+@case
+def test_action_is_grossed_up_to_face_value():
+    # "$100 of action needs $109 bet"
+    bet = {"amount": 100}
+    apply_action_gross_up(bet)
+    assert bet["amount"] == 109.0
+    assert bet["_requested_action"] == 100.0
+
+
+@case
+def test_gross_up_does_not_compound_across_retries():
+    # place_bet recurses with the same dict; a plain multiply would give
+    # 1.09^3 = $129.50 by the third attempt.
+    bet = {"amount": 100}
+    for _ in range(3):
+        apply_action_gross_up(bet)
+    assert bet["amount"] == 109.0
+
+
+@case
+def test_gross_up_is_configurable_and_can_be_disabled():
+    bet = {"amount": 100}
+    apply_action_gross_up(bet, gross_up=1.0)
+    assert bet["amount"] == 100.0
+
+    # If the rate is ever literally stake x 0.9 rather than +9%.
+    other = {"amount": 100}
+    apply_action_gross_up(other, gross_up=1.1111)
+    assert other["amount"] == 111.11
+
+
+@case
+def test_gross_up_rounds_to_cents():
+    bet = {"amount": 23.45}
+    apply_action_gross_up(bet)
+    assert bet["amount"] == 25.56  # 23.45 * 1.09 = 25.5605
 
 
 if __name__ == "__main__":

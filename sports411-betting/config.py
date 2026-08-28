@@ -50,6 +50,17 @@ FOURCASTERS_TOKEN = os.getenv(
 # so this only bounds how stale a HIT may be.
 FOURCASTERS_GAMES_TTL = int(os.getenv("FOURCASTERS_GAMES_TTL", "45"))
 
+# ── Account action rate ──
+# This is a 90% action account: a wager is only credited with part of its face
+# value as action, so a bet must be GROSSED UP to buy the action we actually
+# want. Adam, 2026-08-28: "$100 of action needs $109 bet" -> 1.09.
+#
+# Applied to `amount` immediately before the wager is built, so callers keep
+# asking for the action they want and never have to know the account's rate.
+# Set ACTION_GROSS_UP=1.0 to disable, or 1.1111 if the rate is ever literally
+# stake x 0.9.
+ACTION_GROSS_UP = float(os.getenv("ACTION_GROSS_UP", "1.09"))
+
 # Timezone Sports411 stamps its schedule (gmdt/gmtm) in — US Eastern.
 SPORTS411_TZ = "America/New_York"
 
