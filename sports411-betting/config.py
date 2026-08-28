@@ -106,6 +106,14 @@ SPORT_VALUES = {
     "LA-LIGA": "12159",
     "BUNDESLIGA": "10004",
     "LIGUE-1": "10005",
+    # Discovered at runtime via /api/league-id (navigate the league's page and
+    # read the LeaguesIdList out of the GetSchedule call it makes), then the 4C
+    # code confirmed by game count against the 4C board.
+    "MLS": "10007",
+    "LIGA-MX": "16172",
+    "BRAZIL-SERIE-A": "12242",
+    "ENGLAND-CHAMPIONSHIP": "12220",
+    "WNBA": "12139",
 }
 
 # NOT mapped, and why:
@@ -153,6 +161,11 @@ SPORT_META = {
     "LA-LIGA": {"categoryDesc": "SOCCER", "idspt": "SOC", "IdRealSport": 1},
     "BUNDESLIGA": {"categoryDesc": "SOCCER", "idspt": "SOC", "IdRealSport": 1},
     "LIGUE-1": {"categoryDesc": "SOCCER", "idspt": "SOC", "IdRealSport": 1},
+    "MLS": {"categoryDesc": "SOCCER", "idspt": "SOC", "IdRealSport": 1},
+    "LIGA-MX": {"categoryDesc": "SOCCER", "idspt": "SOC", "IdRealSport": 1},
+    "BRAZIL-SERIE-A": {"categoryDesc": "SOCCER", "idspt": "SOC", "IdRealSport": 1},
+    "ENGLAND-CHAMPIONSHIP": {"categoryDesc": "SOCCER", "idspt": "SOC", "IdRealSport": 1},
+    "WNBA": {"categoryDesc": "BASKETBALL", "idspt": "WNBA", "IdRealSport": 7},
     # Was riding the basketball fallback despite being a soccer book.
     "WORLD-CUP": {"categoryDesc": "SOCCER", "idspt": "SOC", "IdRealSport": 1},
 }
