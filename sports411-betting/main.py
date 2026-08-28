@@ -345,54 +345,47 @@ def api_matched_games():
 
 @app.route("/api/site-menu", methods=["GET"])
 def api_site_menu():
-    """READ-ONLY probe of the site's own league navigation.
+    """READ-ONLY: load a page in the browser and return it, so the league
+    catalogue can be found.
 
-    Board ids cannot be range-scanned: GetSchedule zeroes the WHOLE response if
-    any id in the list is invalid ("1,2,999999" -> 0 games), so an unknown
-    league's id has to come from the site the way a person would find it — the
-    menu. This dumps the raw candidates so the resolver can be built against
-    what the page actually exposes.
+    Board ids cannot be discovered by scanning — GetSchedule zeroes the WHOLE
+    response if any single id in the list is invalid ("1,2,999999" -> 0 games,
+    "1,2,3" -> 79) — so an unknown league's id has to come from the site's own
+    navigation, the same place a person would find it.
+
+    ?path=/en/... to pick a page; otherwise candidates are tried until one is
+    not the 404. Returns the rendered HTML (capped) plus every anchor and any
+    league-ish attribute, and puts the driver back where it started.
     """
     import session
     from session import lock, create_new_driver
 
     js = r"""
-    const out = {href: location.href, anchors: [], idAttrs: [], globals: []};
+    const out = {href: location.href, title: document.title, anchors: [], idAttrs: []};
     document.querySelectorAll('a[href]').forEach(a => {
-      const h = a.getAttribute('href') || '';
-      if (/\/sports?\//i.test(h) || /league/i.test(h)) {
-        out.anchors.push({href: h, text: (a.textContent || '').trim().slice(0, 60),
-                          id: a.id || null, cls: (a.className || '').slice(0, 60)});
-      }
+      out.anchors.push({href: (a.getAttribute('href') || '').slice(0, 160),
+                        text: (a.textContent || '').trim().slice(0, 60)});
     });
     document.querySelectorAll('*').forEach(el => {
       for (const at of el.attributes || []) {
-        if (/idlg|leagueid|data-league|lid/i.test(at.name)) {
-          out.idAttrs.push({tag: el.tagName, attr: at.name, val: at.value,
-                            text: (el.textContent || '').trim().slice(0, 50)});
+        if (/idlg|leagueid|league-id|data-lid|data-id/i.test(at.name)) {
+          out.idAttrs.push({tag: el.tagName, attr: at.name, val: String(at.value).slice(0, 40),
+                            text: (el.textContent || '').trim().slice(0, 60)});
         }
       }
     });
-    for (const k of Object.keys(window)) {
-      if (/league|menu|sport|nav|tree/i.test(k)) {
-        let t = typeof window[k];
-        out.globals.push({key: k, type: t});
-      }
-    }
-    out.anchors = out.anchors.slice(0, 400);
-    out.idAttrs = out.idAttrs.slice(0, 400);
+    out.anchors = out.anchors.slice(0, 1500);
+    out.idAttrs = out.idAttrs.slice(0, 1500);
+    out.html = document.documentElement.outerHTML.slice(0, 400000);
     return JSON.stringify(out);
     """
 
-    # The configured MAIN_URL currently lands on /en/not-found/, so the menu has
-    # to be read from a page that actually exists. Try candidates in order and
-    # report each, rather than assuming any one of them is right.
     requested = request.args.get("path")
     candidates = [requested] if requested else [
-        "/en/sports/football/nfl/game-lines/",
         "/en/sports/",
         "/en/",
         "/",
+        "/en/sports/football/nfl/game-lines/",
     ]
 
     results = []
@@ -406,16 +399,15 @@ def api_site_menu():
                 url = "https://be.sports411.ag" + path
                 try:
                     session.driver.get(url)
-                    time.sleep(2.5)
+                    time.sleep(3)
                     raw = json.loads(session.driver.execute_script(js))
                     raw["requested"] = url
                     results.append(raw)
-                    if raw.get("anchors") or raw.get("idAttrs"):
+                    if "not-found" not in raw.get("href", "") and raw.get("anchors"):
                         break
                 except Exception as e:
-                    results.append({"requested": url, "error": str(e)[:200]})
+                    results.append({"requested": url, "error": str(e)[:300]})
 
-            # Put the driver back where the betting code expects it.
             try:
                 session.driver.get(original)
             except Exception:
