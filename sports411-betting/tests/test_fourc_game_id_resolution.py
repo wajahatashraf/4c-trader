@@ -326,6 +326,11 @@ def test_football_and_soccer_are_configured_from_the_verified_capture():
     assert SPORT_VALUES["NFL"] == "1"
     assert SPORT_VALUES["1H-NFL"] == "104"
     assert SPORT_VALUES["EPL"] == "10003"
+    # Verified by game count against the 4C board, 2026-08-28.
+    assert SPORT_VALUES["NCAAF"] == "2"
+    assert SPORT_VALUES["1H-NCAAF"] == "108"
+    assert SPORT_VALUES["LA-LIGA"] == "12159"
+    assert SPORT_META["NCAAF"]["IdRealSport"] == 2
 
     # categoryDesc/IdRealSport are per-SPORT and go into the Bet object.
     assert SPORT_META["NFL"] == {"categoryDesc": "FOOTBALL", "idspt": "NFL", "IdRealSport": 2}

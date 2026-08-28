@@ -93,10 +93,32 @@ SPORT_VALUES = {
     "WORLD-CUP": "12641",
     "NFL": "1",
     "1H-NFL": "104",
-    # The English board carries Premier League plus cup fixtures; pairing is by
-    # team name + start time, so the extras simply never match.
+    # College football. Board 2 returned exactly the 51 games 4C had on NCAAF,
+    # and 108 exactly the 8 on 1H-NCAAF, so each 4C league maps to ONE board —
+    # the FCS board (13484: Fordham, Merrimack) is not part of 4C's NCAAF.
+    "NCAAF": "2",
+    "1H-NCAAF": "108",
+    # Soccer, one board per competition. Confirmed by game count + teams against
+    # the 4C board on 2026-08-28. The English board carries cup fixtures too;
+    # pairing is by team name + start time, so the extras never match.
     "EPL": "10003",
+    "SERIE-A": "10002",
+    "LA-LIGA": "12159",
+    "BUNDESLIGA": "10004",
+    "LIGUE-1": "10005",
 }
+
+# NOT mapped, and why:
+#   MLS      — 4C has 15 games, but no MLS board appeared in either capture.
+#   UFC      — board 20375 exists (idspt MU), but no metadata for the sport.
+#   F5-MLB   — MLB shows three boards (5, 6, 503); which is first-5-innings is
+#              unconfirmed, so only the configured "5" is used.
+# Each is REFUSED (422) by the hedge road rather than silently mis-fetched.
+#
+# ⚠️ TENNIS IDS LOOK PER-TOURNAMENT. The configured ATP/WTA ids (15961/15958)
+# do not match what the 2026-08-28 capture returned for the current event
+# (14922 men / 14923 women). If tennis is ever hedged here, expect the id to go
+# stale between tournaments — GET /api/leagues?ids=<id> is how to re-read it.
 
 SPORT_ALIASES = {
 }
@@ -120,7 +142,17 @@ SPORT_META = {
     "1H-NBA": {"categoryDesc": "BASKETBALL", "idspt": "NBA", "IdRealSport": 7},
     "NFL": {"categoryDesc": "FOOTBALL", "idspt": "NFL", "IdRealSport": 2},
     "1H-NFL": {"categoryDesc": "FOOTBALL", "idspt": "NFL", "IdRealSport": 2},
+    # CFB is football; the pair is per-SPORT, so this is NFL's. Inferred rather
+    # than captured (no college selection was added to a betslip) — if it is
+    # wrong Sports411 refuses the wager, which surfaces as a failed layoff
+    # rather than a wrong bet.
+    "NCAAF": {"categoryDesc": "FOOTBALL", "idspt": "CFB", "IdRealSport": 2},
+    "1H-NCAAF": {"categoryDesc": "FOOTBALL", "idspt": "CFB", "IdRealSport": 2},
     "EPL": {"categoryDesc": "SOCCER", "idspt": "SOC", "IdRealSport": 1},
+    "SERIE-A": {"categoryDesc": "SOCCER", "idspt": "SOC", "IdRealSport": 1},
+    "LA-LIGA": {"categoryDesc": "SOCCER", "idspt": "SOC", "IdRealSport": 1},
+    "BUNDESLIGA": {"categoryDesc": "SOCCER", "idspt": "SOC", "IdRealSport": 1},
+    "LIGUE-1": {"categoryDesc": "SOCCER", "idspt": "SOC", "IdRealSport": 1},
     # Was riding the basketball fallback despite being a soccer book.
     "WORLD-CUP": {"categoryDesc": "SOCCER", "idspt": "SOC", "IdRealSport": 1},
 }
