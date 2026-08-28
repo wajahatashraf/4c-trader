@@ -4,12 +4,15 @@
 # ─────────────────────────────────────────────────────────────
 
 import json
+import os
 import re
+import threading
 import time
 
 import psutil
 from flask import Flask, request, jsonify
 
+import catalog
 import session
 from bet_placer import place_bet
 from fourc_games import find_fourcaster_game, side_for_participant
@@ -74,31 +77,6 @@ def api_place_bet():
                 "message": "fourc_game_id requires `league` (or bet_to_place.sport_name)",
             }), 400
 
-        # A league absent from SPORT_VALUES has no Sports411 board to fetch, so
-        # the game could never match — and bet_placer would fall back to
-        # basketball metadata for it. Refuse it here, loudly, rather than
-        # burning three GetSchedule round trips to fail anyway.
-        if league not in SPORT_VALUES:
-            msg = (
-                f"league {league} is not configured for Sports411 "
-                f"(known: {', '.join(sorted(SPORT_VALUES))}) — add its LeaguesIdList "
-                f"id to SPORT_VALUES and its metadata to SPORT_META"
-            )
-            print(f"❌ {msg}")
-            return jsonify({
-                "is_game_matched": False,
-                "success": False,
-                "message": msg,
-                "mismatch": [{"error": msg}],
-                "oddsDifferent": False,
-                "newOdds": None,
-                "time_taken": round(time.time() - start_time, 2),
-            }), 422
-
-        if league not in SPORT_META:
-            print(f"⚠️ {league} has no SPORT_META entry — the wager will be built "
-                  f"with NBA/basketball metadata")
-
         try:
             fourc_game = find_fourcaster_game(payload["fourc_game_id"], league)
         except Exception as e:
@@ -122,6 +100,39 @@ def api_place_bet():
                 "newOdds": None,
                 "time_taken": round(elapsed, 2),
             }), 404
+
+        # Now the Sports411 side. A league with no SPORT_VALUES entry is not the
+        # end of the road: the catalogue indexes every board on the site by team
+        # pair, so the game can still be found. That is what lets the seeder
+        # hedge leagues nobody hand-mapped — which is most of them, since it
+        # fills across tennis and ~25 soccer competitions.
+        if league not in SPORT_VALUES:
+            entry, why = catalog.find(fourc_game)
+            if entry:
+                print(f"🗂️ catalogue: {league} → board {entry['idlg']} game {entry['idgm']}")
+                payload["match_id"] = entry["idgm"]
+                payload["_league_ids"] = [entry["idlg"]]
+            else:
+                msg = (
+                    f"league {league} has no Sports411 board id and the catalogue "
+                    f"could not place the game: {why}"
+                )
+                print(f"❌ {msg}")
+                elapsed = time.time() - start_time
+                send_no_game_notification(payload, [{"error": msg}], time_taken=elapsed)
+                return jsonify({
+                    "is_game_matched": False,
+                    "success": False,
+                    "message": msg,
+                    "mismatch": [{"error": msg}],
+                    "oddsDifferent": False,
+                    "newOdds": None,
+                    "time_taken": round(elapsed, 2),
+                }), 422
+
+        if league not in SPORT_META:
+            print(f"⚠️ {league} has no SPORT_META entry — the wager will be built "
+                  f"with NBA/basketball metadata")
 
         # Bind the side by participant id when the caller sent one. Names pick
         # the game; ids pick the side — a side flip is the expensive mistake.
@@ -434,6 +445,72 @@ def api_site_menu():
         return jsonify({"error": str(e)}), 502
 
 
+@app.route("/api/catalog", methods=["GET", "POST"])
+def api_catalog():
+    """The site-wide game index: GET reports it, POST rebuilds it.
+
+    The index is what lets a hedge land on a league nobody mapped by hand — it
+    keys every board's games by canonical (away, home), so a 4C game is found
+    by its teams rather than by translating league names between two systems.
+    """
+    if request.method == "GET":
+        return jsonify(catalog.status())
+
+    try:
+        n = catalog.build_index(_catalog_fetch)
+        return jsonify({"indexed_games": n, **catalog.status()})
+    except Exception as e:
+        return jsonify({"error": str(e)}), 502
+
+
+@app.route("/api/catalog/discover", methods=["POST"])
+def api_catalog_discover():
+    """Learn league ids from the site's own navigation.
+
+    Each unknown league costs one page load (the id is only revealed by the
+    GetSchedule call its page makes), so `limit` bounds a run — this walks the
+    shared browser and should not be run while bets are flowing.
+    """
+    import session as sess
+    from session import lock, create_new_driver
+
+    limit = int(request.args.get("limit", "25"))
+    learned, failed = [], []
+
+    try:
+        with lock:
+            if sess.driver is None:
+                create_new_driver()
+            original = sess.driver.current_url
+
+            slugs = catalog.league_slugs(sess.driver)
+            known = catalog.known_ids()
+            todo = [p for p in slugs if p not in known][:limit]
+
+            for path in todo:
+                league_id, err = catalog.discover_id(sess.driver, path)
+                if league_id:
+                    catalog.record_id(path, league_id)
+                    learned.append({"path": path, "id": league_id, "name": slugs[path]})
+                else:
+                    failed.append({"path": path, "error": err})
+
+            try:
+                sess.driver.get(original)
+            except Exception:
+                pass
+
+        return jsonify({
+            "slugs_on_site": len(slugs),
+            "already_known": len(known),
+            "learned": learned,
+            "failed": failed,
+            "remaining": max(0, len(slugs) - len(known) - len(learned)),
+        })
+    except Exception as e:
+        return jsonify({"error": str(e)}), 502
+
+
 @app.route("/api/league-id", methods=["GET"])
 def api_league_id():
     """READ-ONLY: discover a league's LeaguesIdList by loading its page.
@@ -580,10 +657,45 @@ def home():
 #  START
 # ═══════════════════════════════════════════════════════════════
 
+def _catalog_fetch(ids):
+    """Boards for a batch of league ids, as {idgm: game}."""
+    games, _ = fetch_live_games(league_ids=ids)
+    return games
+
+
+def _seed_catalog_from_config():
+    """SPORT_VALUES ids are known-valid, so the index has content from the first
+    refresh instead of waiting on a discovery walk."""
+    for league, league_id in SPORT_VALUES.items():
+        catalog.record_id(f"config:{league}", league_id)
+
+
+def _catalog_refresher():
+    """Rebuild the index on a timer. Fetch only — no navigation — so it never
+    disturbs the betting session the way a discovery walk would."""
+    interval = int(os.getenv("CATALOG_REFRESH_SECONDS", "300"))
+    while True:
+        try:
+            n = catalog.build_index(_catalog_fetch)
+            print(f"🗂️ catalogue: indexed {n} games across {catalog.status()['boards']} boards")
+        except Exception as e:
+            print(f"⚠️ catalogue refresh failed: {e}")
+        time.sleep(interval)
+
+
 if __name__ == "__main__":
     print("🚀 Starting Sports411 betting server")
     # Scheduler handles driver start/stop — do NOT call create_new_driver() here
     start_scheduler()
     # RAM monitor runs independently of active hours
     start_ram_monitor()
+
+    # The catalogue: ids persist across restarts, SPORT_VALUES seeds the rest,
+    # and a background thread keeps the index warm so a bet-time lookup is a
+    # dict read rather than a fetch.
+    restored = catalog.load_ids()
+    _seed_catalog_from_config()
+    print(f"🗂️ catalogue: {restored} ids restored, {len(catalog.known_ids())} known")
+    threading.Thread(target=_catalog_refresher, daemon=True).start()
+
     app.run(host="0.0.0.0", port=5013)

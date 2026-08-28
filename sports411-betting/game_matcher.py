@@ -127,10 +127,14 @@ def _parse_schedule_response(resp_text):
 #  FETCH LIVE GAMES
 # ═══════════════════════════════════════════════════════════════
 
-def fetch_live_games(sport=None):
+def fetch_live_games(sport=None, league_ids=None):
     """
     Fetch fresh game data in real-time from Sports411 GetSchedule API.
     If sport is provided, only fetch that sport. Otherwise fetch all sports.
+    `league_ids` overrides both: fetch exactly those boards, which is how a
+    catalogue-resolved game is read (its league may have no SPORT_VALUES entry
+    at all). Ids are sent as ONE comma-separated list — GetSchedule accepts
+    that, so N boards cost one round trip.
     Returns (dict of {idgm: game_data}, dict of {uuid_upper: idgm})
     """
     import session  # import module to read current driver
@@ -143,7 +147,9 @@ def fetch_live_games(sport=None):
         all_uuid_index = {}
 
         # Resolve sport aliases
-        if sport and sport in SPORT_ALIASES:
+        if league_ids:
+            sports_to_fetch = {"catalog": ",".join(str(i) for i in league_ids)}
+        elif sport and sport in SPORT_ALIASES:
             alias_sports = SPORT_ALIASES[sport]
             sports_to_fetch = {s: SPORT_VALUES[s] for s in alias_sports if s in SPORT_VALUES}
             print(f"🔀 Sport alias '{sport}' → fetching {list(sports_to_fetch.keys())}")
@@ -358,7 +364,9 @@ def match_game_with_retry(payload, max_retries=3):
         gen_before = get_driver_generation()
 
         try:
-            live_games, uuid_index = fetch_live_games(sport=sport_name)
+            live_games, uuid_index = fetch_live_games(
+                sport=sport_name, league_ids=payload.get("_league_ids")
+            )
             game, mismatches = match_game(payload, live_games, uuid_index=uuid_index)
 
             if game:

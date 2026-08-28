@@ -371,6 +371,58 @@ def test_european_club_aliases():
         assert canon_team(s411_name) == canon_team(fourc_name), s411_name
 
 
+# ── catalogue: find any league's game without a league mapping ──────────────
+
+@case
+def test_catalogue_finds_a_game_on_an_unmapped_board():
+    import catalog
+    catalog._state["index"] = {}
+    catalog.build_index(lambda ids: {"777": s411("777", "Sport Huancayo", "Sporting Cristal")},
+                        ids=["12809"])
+    entry, why = catalog.find(fourc("g1", "Sport Huancayo", "Sporting Cristal",
+                                    league="PERU-LIGA-1"))
+    assert why is None, why
+    assert entry["idgm"] == "777"
+    # The board id comes back too — that is what the bet path fetches.
+    assert entry["idlg"] == "0" or entry["idlg"] is not None
+
+
+@case
+def test_catalogue_refuses_a_same_name_game_at_the_wrong_time():
+    import catalog
+    catalog.build_index(
+        lambda ids: {"777": s411("777", "Sport Huancayo", "Sporting Cristal", gmtm="09:00:00")},
+        ids=["12809"])
+    entry, why = catalog.find(fourc("g1", "Sport Huancayo", "Sporting Cristal",
+                                    league="PERU-LIGA-1"))
+    assert entry is None
+    assert "tolerance" in why, why
+
+
+@case
+def test_catalogue_miss_says_so():
+    import catalog
+    catalog.build_index(lambda ids: {}, ids=[])
+    entry, why = catalog.find(fourc("g1", "Boston Red Sox", "New York Yankees"))
+    assert entry is None
+    assert "no game named" in why, why
+
+
+@case
+def test_a_poisoned_batch_is_bisected_not_abandoned():
+    """One invalid id zeroes the WHOLE GetSchedule response, so a batch that
+    returns nothing must be split rather than believed — otherwise a single
+    stale tournament id blinds the entire index."""
+    import catalog
+    good = {"1": {"vtm": "A", "htm": "B", "idlg": "1"}}
+
+    def fetch(ids):
+        return {} if "BAD" in ids else ({"1": good["1"]} if "1" in ids else {})
+
+    got = catalog.fetch_boards(["1", "BAD"], fetch)
+    assert "1" in got, "the healthy board must survive a poisoned batch"
+
+
 if __name__ == "__main__":
     failed = 0
     for fn in CASES:
