@@ -41,6 +41,61 @@ def _calc_to_win(risk, american_odds):
     return round(risk_f, 2)
 
 
+def _extract_tx_ids(payload):
+    """Return the request's id-set as a deduplicated list of idempotency keys.
+
+    id-set = ({tx_id} if tx_id truthy) ∪ (set(tx_ids) if tx_ids present),
+    dropping any None/empty/blank entries.
+
+    The singular ``tx_id`` is used by the 1x2 payload shape; the ``tx_ids``
+    array is used by the legacy 2-way (moneyline/spread/total) shape, where the
+    upstream pph queue may coalesce several partial fills (each with its own
+    tx_id) of one resting order into a SINGLE layoff bet. ONE bet can therefore
+    legitimately consume MULTIPLE tx_ids, all of which must be deduped/recorded.
+
+    Reading only the singular key is what let 609516826 (KC @ CLE total 7 -121,
+    2026-08-28) through twice: the first request carried tx_id="6a91dedb…" and
+    filled on ticket 609583494, the resend 3s later carried the SAME id under
+    tx_ids=["6a91dedb…"], read as None, and skipped the check entirely.
+
+    Order-preserving (singular first, then array order) and deduplicated so the
+    "first" id stays a stable representative for logging.
+    """
+    if not isinstance(payload, dict):
+        return []
+
+    ids = []
+    seen = set()
+
+    def _add(raw):
+        if raw is None:
+            return
+        s = str(raw).strip()
+        if not s or s in seen:
+            return
+        seen.add(s)
+        ids.append(s)
+
+    _add(payload.get("tx_id"))
+
+    raw_tx_ids = payload.get("tx_ids")
+    if isinstance(raw_tx_ids, (list, tuple, set)):
+        for item in raw_tx_ids:
+            _add(item)
+
+    return ids
+
+
+def _record_tx_ids(tx_ids):
+    """Add every id in ``tx_ids`` to session.already_processed_txids, keeping it
+    deduplicated and trimmed to the existing 250-cap (newest-first)."""
+    for tid in tx_ids:
+        if tid in session.already_processed_txids:
+            continue
+        session.already_processed_txids.insert(0, tid)
+    session.already_processed_txids[:] = session.already_processed_txids[:250]
+
+
 # ═══════════════════════════════════════════════════════════════
 #  PLACE BET ENDPOINT
 # ═══════════════════════════════════════════════════════════════
@@ -64,7 +119,12 @@ def api_place_bet():
     if not payload:
         return jsonify({"error": "No payload provided"}), 400
 
-    tx_id = payload.get("tx_id")
+    # id-set spans BOTH payload shapes: the singular "tx_id" (1x2 shape) and the
+    # "tx_ids" array (legacy 2-way shape, where one layoff bet may package
+    # several partial-fill tx_ids). Dedup/record must use the full set; logging
+    # keeps the first id as the representative.
+    tx_ids = _extract_tx_ids(payload)
+    tx_id = tx_ids[0] if tx_ids else None
     bet_to_place = payload.get("bet_to_place", {})
     is_aggregator = payload.get("is_aggregator_bet", False)
 
@@ -93,11 +153,14 @@ def api_place_bet():
     )
 
     # ── Idempotency check ──
-    if tx_id is not None and tx_id in session.already_processed_txids:
-        print(f"⚠️ Duplicate tx_id rejected: {tx_id}")
+    # Any-overlap = duplicate: if ANY id in the set was already processed,
+    # reject the whole request.
+    dup_ids = [t for t in tx_ids if t in session.already_processed_txids]
+    if dup_ids:
+        print(f"⚠️ Duplicate tx_id rejected: {dup_ids}")
         report_log.emit("bet_missed", req_id=req_id, tx_id=tx_id, reason="duplicate_txid",
                         elapsed_s=round(time.time() - start_time, 3))
-        return jsonify({"success": False, "message": f"tx_id {tx_id} already processed"}), 200
+        return jsonify({"success": False, "message": f"tx_id {dup_ids[0]} already processed"}), 200
 
     # ── Chrome readiness check ──
     if session.driver is None or session.relogin_in_progress:
@@ -124,11 +187,10 @@ def api_place_bet():
                            is_aggregator_bet=is_aggregator, retries_attempted=attempts_made)
         time_taken = time.time() - start_time
 
-        # Record successful tx_id
-        if tx_id is not None and result.get("success") is True:
-            session.already_processed_txids.insert(0, tx_id)
-            session.already_processed_txids[:] = session.already_processed_txids[:250]
-            print(f"✅ tx_id {tx_id} recorded")
+        # Record every id the bet consumed
+        if tx_ids and result.get("success") is True:
+            _record_tx_ids(tx_ids)
+            print(f"✅ tx_id(s) {tx_ids} recorded")
 
         # Check if odds changed
         odds_different = False
@@ -255,7 +317,7 @@ def _handle_no_game(payload, mismatch, time_taken, retries_attempted=None, req_i
         report_log.emit(
             "bet_missed",
             req_id=req_id,
-            tx_id=payload.get("tx_id"),
+            tx_id=(_extract_tx_ids(payload) or [None])[0],
             match_id=matched_id,
             matchup=matchup,
             bet_type=bet_to_place_info.get("type"),
@@ -285,7 +347,7 @@ def _handle_no_game(payload, mismatch, time_taken, retries_attempted=None, req_i
         report_log.emit(
             "bet_missed",
             req_id=req_id,
-            tx_id=payload.get("tx_id"),
+            tx_id=(_extract_tx_ids(payload) or [None])[0],
             match_id=payload.get("match_id"),
             rotation=payload.get("rotation"),
             bet_type=bet_to_place_info.get("type"),
