@@ -456,6 +456,9 @@ def api_catalog():
     if request.method == "GET":
         return jsonify(catalog.status())
 
+    if session.driver is None:
+        return jsonify({"error": "no browser session yet — try again once logged in"}), 503
+
     try:
         n = catalog.build_index(_catalog_fetch)
         return jsonify({"indexed_games": n, **catalog.status()})
@@ -672,15 +675,26 @@ def _seed_catalog_from_config():
 
 def _catalog_refresher():
     """Rebuild the index on a timer. Fetch only — no navigation — so it never
-    disturbs the betting session the way a discovery walk would."""
+    disturbs the betting session the way a discovery walk would.
+
+    It NEVER creates a driver. fetch_live_games would happily make one, and a
+    refresh racing the scheduler's own launch had both threads patching
+    undetected_chromedriver's binary at once — one died on a half-written file
+    and took the login with it. The index simply waits for a session to exist.
+    """
     interval = int(os.getenv("CATALOG_REFRESH_SECONDS", "300"))
     while True:
         try:
+            if session.driver is None:
+                print("🗂️ catalogue: no browser session yet — deferring refresh")
+                time.sleep(30)
+                continue
             n = catalog.build_index(_catalog_fetch)
             print(f"🗂️ catalogue: indexed {n} games across {catalog.status()['boards']} boards")
+            time.sleep(interval)
         except Exception as e:
             print(f"⚠️ catalogue refresh failed: {e}")
-        time.sleep(interval)
+            time.sleep(60)
 
 
 if __name__ == "__main__":
