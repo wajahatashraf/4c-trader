@@ -29,6 +29,10 @@ echo ""
 # single-quoted now. PROD_USERNAME/PROD_PASSWORD are passed for symmetry with
 # the other bots, but config.py does not read them: it hardcodes the account.
 #
+# The catalogue's league ids live on a HOST path, not in the container. Each id
+# costs a page load to discover (208 of them), and a container is replaced on
+# every deploy — the first run of this lost the whole catalogue that way.
+#
 # NOTE: BET_MODE is cosmetic. config.py uses the same URLs, account and
 # credentials for DEV and PROD — only the startup banner differs, so "DEV"
 # places real money bets too. The gate that actually stops bets is upstream:
@@ -40,6 +44,8 @@ gcloud compute instances create-with-container $VM_NAME \
   --machine-type=e2-medium \
   --container-image=us-central1-docker.pkg.dev/$PROJECT_ID/$REPO_NAME/$COMMIT_SHA \
   --container-env=BET_MODE=PROD \
+  --container-env=SPORTS411_CATALOG_FILE=/data/league_ids.json \
+  --container-mount-host-path=mount-path=/data,host-path=/var/lib/sports411,mode=rw \
   --container-env='PROD_USERNAME=95863' \
   --container-env='PROD_PASSWORD=:iA0!9n"64T8' \
   --container-env='TELEGRAM_BOT_TOKEN=8558614844:AAE40HrWbswm3FzxBoQ6kQPaFrv9HmGq07M' \
