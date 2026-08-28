@@ -348,6 +348,29 @@ def test_no_league_claims_support_without_a_board_to_fetch():
     assert not orphans, f"SPORT_META without a league id: {orphans}"
 
 
+@case
+def test_period_prefixed_4c_names_match_the_plain_board():
+    # 4C: "1H North Carolina @ 1H TCU"; Sports411's 1H board: "North Carolina
+    # @ TCU". 1H-NCAAF matched 0 of 8 games before the marker was stripped.
+    board = [s411("111", "North Carolina", "TCU")]
+    game, reason = resolve_s411_game(
+        fourc("g1", "1H North Carolina", "1H TCU", league="1H-NCAAF"), board,
+        tolerance_minutes=tolerance_for("1H-NCAAF"))
+    assert reason is None, reason
+    assert game["idgm"] == "111"
+
+
+@case
+def test_european_club_aliases():
+    from matcher import canon_team
+    for s411_name, fourc_name in [
+        ("RC Deportivo La Coruna", "Deportivo Coruna"),
+        ("RC Lens", "Racing Club de Lens"),
+        ("ESTAC Troyes", "Troyes"),
+    ]:
+        assert canon_team(s411_name) == canon_team(fourc_name), s411_name
+
+
 if __name__ == "__main__":
     failed = 0
     for fn in CASES:

@@ -6,6 +6,7 @@
 # Cup national teams, e.g. "Korea Republic" vs "South Korea").
 # ─────────────────────────────────────────────────────────────
 
+import re
 from collections import defaultdict
 from datetime import datetime
 
@@ -23,7 +24,18 @@ TEAM_ALIASES = {
     "KOREAREPUBLIC": "SOUTHKOREA",
     "IRANISLAMICREPUBLIC": "IRAN",
     "DRCONGO": "CONGODR",
+    # European club naming, from /api/matched-games unmatched lists 2026-08-28.
+    # Each of these had an IDENTICAL start time on both boards — the name was
+    # the only thing keeping them apart.
+    "RCDEPORTIVOLACORUNA": "DEPORTIVOCORUNA",
+    "RCLENS": "RACINGCLUBDELENS",
+    "ESTACTROYES": "TROYES",
 }
+
+# 4Casters names a period-derived game's teams "1H North Carolina"; the
+# Sports411 1st-half board carries the plain team name. Without stripping the
+# marker, NO 1H game can ever pair — 1H-NCAAF matched 0 of 8 before this.
+_PERIOD_PREFIX = re.compile(r"^\s*(?:1H|2H|1Q|2Q|3Q|4Q|1P|2P|3P|F5)\s+", re.I)
 
 
 # Max start-time skew (minutes) allowed when pairing a Sports411 game to a 4C
@@ -40,7 +52,7 @@ def tolerance_for(league):
 
 
 def normalize_team(name):
-    return "".join(ch for ch in (name or "").upper() if ch.isalnum())
+    return "".join(ch for ch in _PERIOD_PREFIX.sub("", name or "").upper() if ch.isalnum())
 
 
 def canon_team(name):
