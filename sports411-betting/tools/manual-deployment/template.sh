@@ -11,7 +11,10 @@ BUILD_DIR="$SCRIPT_DIR/../.."
 # gcloud auth configure-docker us-central1-docker.pkg.dev
 
 echo "🚧 Building Docker image..."
+# --platform is required: the VM is x86_64 and a Mac builds arm64 by default,
+# which produces an image the VM cannot run ("exec format error").
 docker build \
+  --platform linux/amd64 \
   -t us-central1-docker.pkg.dev/$PROJECT_ID/sports411-betting-server/$COMMIT_SHA \
   $BUILD_DIR
 echo "✅ Build complete"
