@@ -4,6 +4,7 @@
 # ─────────────────────────────────────────────────────────────
 
 import json
+import re
 import time
 
 import psutil
@@ -429,6 +430,84 @@ def api_site_menu():
                 pass
 
         return jsonify({"tried": results})
+    except Exception as e:
+        return jsonify({"error": str(e)}), 502
+
+
+@app.route("/api/league-id", methods=["GET"])
+def api_league_id():
+    """READ-ONLY: discover a league's LeaguesIdList by loading its page.
+
+    The nav gives every league as a slug but carries no numeric ids, and ids
+    cannot be scanned for (one invalid id zeroes the whole GetSchedule
+    response). The page itself knows: it calls GetSchedule with the right id on
+    load. So hook fetch/XHR before navigating and read the id out of the call
+    the page makes — which is how an unknown league becomes bettable without
+    anyone hand-editing SPORT_VALUES.
+
+    ?paths=/en/sports/soccer/europe/england-league-1/,/en/sports/...
+    """
+    import session
+    from session import lock, create_new_driver
+
+    hook = """
+    window.__cap = [];
+    (function () {
+      const f = window.fetch;
+      if (f) window.fetch = function (...a) {
+        try { window.__cap.push({u: String(a[0] && a[0].url || a[0]),
+                                 b: a[1] && a[1].body ? String(a[1].body).slice(0, 3000) : ''}); } catch (e) {}
+        return f.apply(this, a);
+      };
+      const os = XMLHttpRequest.prototype.open, ss = XMLHttpRequest.prototype.send;
+      XMLHttpRequest.prototype.open = function (m, u) { this.__u = u; return os.apply(this, arguments); };
+      XMLHttpRequest.prototype.send = function (b) {
+        try { window.__cap.push({u: String(this.__u), b: b ? String(b).slice(0, 3000) : ''}); } catch (e) {}
+        return ss.apply(this, arguments);
+      };
+    })();
+    """
+
+    paths = [p for p in (request.args.get("paths") or "").split(",") if p.strip()]
+    if not paths:
+        return jsonify({"error": "pass ?paths=/en/sports/..."}), 400
+
+    out = []
+    try:
+        with lock:
+            if session.driver is None:
+                create_new_driver()
+            original = session.driver.current_url
+            try:
+                session.driver.execute_cdp_cmd(
+                    "Page.addScriptToEvaluateOnNewDocument", {"source": hook}
+                )
+            except Exception as e:
+                return jsonify({"error": f"cdp hook failed: {e}"}), 502
+
+            for path in paths:
+                path = path.strip()
+                url = "https://be.sports411.ag" + path
+                try:
+                    session.driver.get(url)
+                    time.sleep(4)
+                    cap = session.driver.execute_script("return JSON.stringify(window.__cap || []);")
+                    ids, calls = [], json.loads(cap)
+                    for c in calls:
+                        if "GetSchedule" in (c.get("u") or ""):
+                            m = re.search(r'"LeaguesIdList"\s*:\s*"?([^",}]+)"?', c.get("b") or "")
+                            if m and m.group(1) not in ids:
+                                ids.append(m.group(1))
+                    out.append({"path": path, "ids": ids, "calls": len(calls)})
+                except Exception as e:
+                    out.append({"path": path, "error": str(e)[:200]})
+
+            try:
+                session.driver.get(original)
+            except Exception:
+                pass
+
+        return jsonify({"discovered": out})
     except Exception as e:
         return jsonify({"error": str(e)}), 502
 
