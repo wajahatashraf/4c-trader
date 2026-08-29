@@ -261,6 +261,21 @@ def test_batched_fetch_all_held_is_not_an_empty_board():
     assert raw == {}
 
 
+def test_batched_fetch_logs_hold_only_when_the_count_changes(capsys):
+    sched = [{"id": 2, "name": "COLLEGE FOOTBALL", "groups": [{"games": [_game(1, 10), _game(2, 26)]}]}]
+    main._held_last_logged.clear()
+    api = FakeAPI(sched=sched)
+    for _ in range(3):
+        main.fetch_all_schedules_batched(api, _league_map(), {})
+    assert capsys.readouterr().out.count("game(s) held") == 1
+    sched[0]["groups"][0]["games"].append(_game(3, 30))
+    main.fetch_all_schedules_batched(api, _league_map(), {})
+    assert "3 game(s) held" in capsys.readouterr().out
+    sched[0]["groups"][0]["games"].clear()
+    main.fetch_all_schedules_batched(api, _league_map(), {})
+    assert "0 game(s) held" in capsys.readouterr().out
+
+
 def test_batched_fetch_truly_empty_board_still_counts():
     sched = [{"id": 2, "name": "COLLEGE FOOTBALL", "groups": [{"games": []}]}]
     skip_state = {}
