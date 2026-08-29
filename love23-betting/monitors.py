@@ -10,7 +10,7 @@ import time
 import psutil
 
 from config import HEALTH_CHECK_INTERVAL, RAM_CHECK_INTERVAL, RAM_CRITICAL, SCHEDULE_PATH
-from session import lock, _safe_relogin, refresh_tennis_if_needed
+from session import lock, _safe_relogin, refresh_tennis_if_needed, refresh_ncaaf_if_needed
 from telegram import send_telegram_message
 
 
@@ -62,6 +62,12 @@ def session_health_check_loop():
                                 refresh_tennis_if_needed()
                             except Exception as te:
                                 print(f"⚠️ Tennis refresh error: {te}")
+
+                            # NCAAF league (re)discovery when due
+                            try:
+                                refresh_ncaaf_if_needed()
+                            except Exception as ne:
+                                print(f"⚠️ NCAAF refresh error: {ne}")
                         elif resp.status_code in (401, 403):
                             raise RuntimeError("AUTH_EXPIRED")
                         elif resp.status_code == 429:
