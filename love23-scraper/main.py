@@ -127,9 +127,10 @@ LEAGUE_MAP = {
 
 CT = ZoneInfo("America/Chicago")
 
-# Last logged held-game count per league, so the hours-to-post hold is
-# reported when it changes rather than on every 0.5s iteration.
-_held_last_logged: Dict[str, int] = {}
+# Last logged held-game count per league id, so the hours-to-post hold is
+# reported when it changes rather than on every 0.5s iteration. Keyed by id,
+# not name: discovered football boards all share the NCAAF sport name.
+_held_last_logged: Dict[int, int] = {}
 
 def refresh_ncaaf_league_map(api: Love23API, league_map: Dict[int, dict]) -> bool:
     """
@@ -310,8 +311,8 @@ def fetch_all_schedules_batched(
                         # Store raw game keyed by its id for compile later
                         raw_games_by_id[raw_id] = game
 
-                if _held_last_logged.get(league_name, 0) != gated:
-                    _held_last_logged[league_name] = gated
+                if _held_last_logged.get(league_id, 0) != gated:
+                    _held_last_logged[league_id] = gated
                     print(f"  ⏳ {league_name}: {gated} game(s) held — outside "
                           f"{SPORT_POST_WINDOW_HOURS.get(league_name)}h-to-post window")
 

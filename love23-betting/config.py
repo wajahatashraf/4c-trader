@@ -238,13 +238,15 @@ def update_ncaaf_in_league_configs(api_client) -> bool:
 
 
 # Environment overrides
+_l23_override: dict = {}
 try:
     _league_override = os.environ.get("LEAGUE_CONFIGS_L23")
     if _league_override:
-        LEAGUE_CONFIGS.update(json.loads(_league_override))
+        _l23_override = json.loads(_league_override)
+        LEAGUE_CONFIGS.update(_l23_override)
         print(f"📋 League configs overridden: {LEAGUE_CONFIGS}")
 except Exception:
-    pass
+    _l23_override = {}
 
 if NCAAF_LEAGUE_IDS:
     LEAGUE_CONFIGS[NCAAF_SPORT] = ",".join(
@@ -253,9 +255,7 @@ if NCAAF_LEAGUE_IDS:
     print(f"🏈 NCAAF leagues pinned via LOVE23_NCAAF_LEAGUE_IDS: {LEAGUE_CONFIGS[NCAAF_SPORT]}")
 
 # Pinned either way (dedicated var or the generic override) → discovery stays out of it.
-NCAAF_PINNED = bool(NCAAF_LEAGUE_IDS) or (
-    NCAAF_SPORT in (json.loads(_league_override) if _league_override else {})
-)
+NCAAF_PINNED = bool(NCAAF_LEAGUE_IDS) or NCAAF_SPORT in _l23_override
 
 # ── Background monitor settings ──
 HEALTH_CHECK_INTERVAL = 30
