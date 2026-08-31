@@ -159,13 +159,21 @@ def _get_placed_risk(match_id, bet_type):
 
 
 def _is_cumulative_limit_error(error_msg):
-    """Cumulative game-market cap ("Amount In Total Exceeded. Limit For This
-    Game is 7500 USD.") vs a plain single-wager max. For these, the extracted
-    limit counts everything already placed on the market, not just this wager."""
+    """Cumulative game-market cap vs a plain single-wager max. For these, the
+    extracted limit counts everything already placed on the market, not just
+    this wager. Known phrasings:
+      - "Amount In Total Exceeded. Limit For This Game is 7500 USD."
+      - "Max Wager Online Exceeded. Your Current Wager Limit is 10000 USD."
+        (2026-08-31 METS@RAYS ML: $8,941 rejected with $1,626 already on the
+        line — the stated 10000 counted prior wagers, so it read as a
+        per-wager cap bigger than the request and no resized retry fired.)"""
     if not error_msg:
         return False
     msg = str(error_msg).lower()
-    return "exceeded" in msg and ("amount in" in msg or "for this game" in msg)
+    return "exceeded" in msg and (
+        "amount in" in msg or "for this game" in msg
+        or "max wager online" in msg or "current wager limit" in msg
+    )
 
 
 # ═══════════════════════════════════════════════════════════════
