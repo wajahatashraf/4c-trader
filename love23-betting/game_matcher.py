@@ -90,6 +90,11 @@ def fetch_live_games(sport=None):
             alias_sports = SPORT_ALIASES[sport]
             leagues_to_fetch = {s: LEAGUE_CONFIGS[s] for s in alias_sports if s in LEAGUE_CONFIGS}
             print(f"🔀 Sport alias '{sport}' → fetching {list(leagues_to_fetch.keys())}")
+            if not leagues_to_fetch:
+                # Alias target not mapped (yet) — fall back to everything
+                # rather than asking the book for leagueIds="".
+                print(f"⚠️ Alias '{sport}' resolved to no configured league — fetching all")
+                leagues_to_fetch = LEAGUE_CONFIGS
         elif sport and sport in LEAGUE_CONFIGS:
             leagues_to_fetch = {sport: LEAGUE_CONFIGS[sport]}
         else:

@@ -4,10 +4,15 @@
 # ─────────────────────────────────────────────────────────────
 
 import threading
+import time
 from datetime import datetime, timezone, timedelta
 
 from client import Love23API
-from config import USERNAME, PASSWORD, update_tennis_in_league_configs, TENNIS_REFRESH_HOUR, TENNIS_REFRESH_MINUTE
+from config import (
+    USERNAME, PASSWORD,
+    update_tennis_in_league_configs, TENNIS_REFRESH_HOUR, TENNIS_REFRESH_MINUTE,
+    update_ncaaf_in_league_configs, NCAAF_REDISCOVER_S,
+)
 
 # Central Time as fixed UTC-6 offset.
 # (CDT is UTC-5 in summer — ±1 hour doesn't matter for an 8:30 AM daily check)
@@ -27,6 +32,9 @@ already_processed_txids = []
 
 # Tennis league refresh tracking
 tennis_refresh_date = None  # date object of last tennis discovery
+
+# NCAAF league refresh tracking (monotonic timestamp of the next attempt)
+ncaaf_next_discovery = 0.0
 
 
 # ═══════════════════════════════════════════════════════════════
@@ -52,6 +60,9 @@ def create_api_client():
     # Discover tennis leagues on startup
     update_tennis_in_league_configs(api)
     tennis_refresh_date = datetime.now(CT).date()
+
+    # Look for extra NCAAF boards on startup; the health check repeats every 6h
+    refresh_ncaaf_now()
 
 
 def should_refresh_tennis() -> bool:
@@ -82,6 +93,22 @@ def refresh_tennis_if_needed():
     update_tennis_in_league_configs(api)
     tennis_refresh_date = datetime.now(CT).date()
     print("🎾 Tennis leagues refreshed")
+
+
+def refresh_ncaaf_now():
+    """Run NCAAF board discovery and schedule the next pass."""
+    global ncaaf_next_discovery
+    added = update_ncaaf_in_league_configs(api)
+    ncaaf_next_discovery = time.monotonic() + NCAAF_REDISCOVER_S
+    return added
+
+
+def refresh_ncaaf_if_needed():
+    """Called from the health check: rediscover when due."""
+    if api is None or time.monotonic() < ncaaf_next_discovery:
+        return
+    print("🏈 NCAAF league refresh...")
+    refresh_ncaaf_now()
 
 
 def _safe_relogin(dead_api=None):

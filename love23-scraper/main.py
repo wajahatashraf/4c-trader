@@ -15,6 +15,14 @@ from helper import (
     build_game_schema,
     build_compile_bets,
     map_compile_limits,
+    NCAAF_SPORT,
+    NCAAF_LEAGUE_ID,
+    SPORT_LIMITS,
+    SPORT_POST_WINDOW_HOURS,
+    ncaaf_leagues_from,
+    football_row_labels,
+    within_post_window,
+    apply_sport_limits,
 )
 from state_manager import StateManager
 from api_sender import APIQueue
@@ -57,6 +65,13 @@ SKIP_DURATION = 50
 EMPTY_PROBE_SECONDS = 30
 RELOGIN_COOLDOWN = 120
 
+# NCAAF board discovery (see helper.ncaaf_leagues_from): every
+# NCAAF_REDISCOVER_S, look for football boards the book has turned on for
+# this account since startup (bowls, playoffs, extras) and ADD them next to
+# the verified NCAAF_LEAGUE_ID. A manual pin replaces the whole set instead.
+NCAAF_LEAGUE_IDS = os.getenv("LOVE23_NCAAF_LEAGUE_IDS", "").strip()
+NCAAF_REDISCOVER_S = 6 * 3600
+
 
 # ── RAM MONITOR ───────────────────────────────────────────
 
@@ -93,18 +108,85 @@ def start_ram_monitor():
 
 
 # ── HARDCODED LEAGUE MAP ──────────────────────────────────
-# League rules changed: Love23 only bets MLB and soccer (FIFA World Cup).
+# Love23 bets MLB, soccer (FIFA World Cup) and, since 2026-08-28, NCAAF.
 # Soccer is a 3-way (1x2) moneyline market handled downstream; the schedule
 # already carries the draw price in `dm` (see helper.build_game_schema).
 # FIFA World Cup league id 1873 verified via /v1/sports/leagues.
+# NCAAF league id 2 verified the same way on atl123, 2026-08-28 (the book's
+# only football row: "NCAA" / "NCAA FOOTBALL", idSport CFB). Extra football
+# boards the book adds later are appended at runtime by
+# refresh_ncaaf_league_map; the 4h-to-post gate and the $10k/$5k limit policy
+# for Sport NCAAF live in helper.py.
 LEAGUE_MAP = {
     5:    {"name": "MLB",                        "row": "BASEBALL",    "short": "MLB",        "idSport": ""},
     41:   {"name": "MLB1H",                      "row": "BASEBALL",    "short": "MLB1H",      "idSport": ""},
     47:   {"name": "MLBLW",                      "row": "BASEBALL",    "short": "MLBLW",      "idSport": ""},
     1873: {"name": "WORLD CUP",                  "row": "SOCCER",      "short": "WORLD CUP",  "idSport": ""},
+    NCAAF_LEAGUE_ID: {"name": NCAAF_SPORT,       "row": "FOOTBALL",    "short": "NCAA FOOTBALL", "idSport": "CFB"},
 }
 
 CT = ZoneInfo("America/Chicago")
+
+# Last logged held-game count per league id, so the hours-to-post hold is
+# reported when it changes rather than on every 0.5s iteration. Keyed by id,
+# not name: discovered football boards all share the NCAAF sport name.
+_held_last_logged: Dict[int, int] = {}
+
+def refresh_ncaaf_league_map(api: Love23API, league_map: Dict[int, dict]) -> bool:
+    """
+    Add any college-football board the book now lists for this account to
+    league_map (each mapped to Sport NCAAF_SPORT, so they merge into one state
+    file next to the verified NCAAF_LEAGUE_ID). Returns True when something
+    was added.
+
+    Additive on purpose: an API hiccup or a label the matcher doesn't
+    recognise must never un-map the verified board. A LOVE23_NCAAF_LEAGUE_IDS
+    pin is the one exception — it replaces the whole set, so an operator can
+    override both the verified id and discovery without a rebuild.
+    """
+    def _entry(label):
+        return {"name": NCAAF_SPORT, "row": "FOOTBALL", "short": NCAAF_SPORT,
+                "idSport": "CFB", "label": label}
+
+    if NCAAF_LEAGUE_IDS:
+        pinned = {}
+        for raw in NCAAF_LEAGUE_IDS.split(","):
+            raw = raw.strip()
+            if not raw:
+                continue
+            try:
+                pinned[int(raw)] = _entry("pinned via LOVE23_NCAAF_LEAGUE_IDS")
+            except ValueError:
+                print(f"⚠️ Ignoring malformed LOVE23_NCAAF_LEAGUE_IDS entry: {raw!r}")
+        if not pinned:
+            print("⚠️ LOVE23_NCAAF_LEAGUE_IDS set but empty/malformed — keeping the verified id")
+            return False
+        for lid in [k for k, v in league_map.items() if v.get("name") == NCAAF_SPORT]:
+            league_map.pop(lid, None)
+        league_map.update(pinned)
+        print(f"🏈 NCAAF leagues pinned: {sorted(pinned)}")
+        return True
+
+    try:
+        leagues = api.leagues()
+    except Exception as e:
+        print(f"⚠️ NCAAF discovery: /v1/sports/leagues failed: {str(e)[:120]}")
+        return False
+
+    found = ncaaf_leagues_from(leagues)
+    if not found:
+        print(f"⚠️ NCAAF discovery matched nothing — football row: "
+              f"{football_row_labels(leagues) or 'none'}. Keeping the verified id {NCAAF_LEAGUE_ID}.")
+        return False
+
+    added = False
+    for lid, label in found.items():
+        if lid in league_map:
+            continue
+        league_map[lid] = _entry(label)
+        added = True
+        print(f"🏈 New football board on the book: {label} (ID: {lid}) → {NCAAF_SPORT}")
+    return added
 
 
 def _is_night_hours() -> bool:
@@ -205,6 +287,7 @@ def fetch_all_schedules_batched(
                     continue
 
                 games = {}
+                gated = 0
                 for group in league_obj.get("groups", []):
                     for game in group.get("games", []):
                         raw_id = str(game.get("id", ""))
@@ -215,6 +298,12 @@ def fetch_all_schedules_batched(
                         match_key = f"{raw_id}_{game.get('rot', '')}" if is_futures else raw_id
 
                         schema = build_game_schema(game, league_name, league_name)
+                        if schema and not within_post_window(schema):
+                            # Outside the sport's hours-to-post window: not
+                            # published, not compiled, not in state. It will
+                            # arrive as a new game once it crosses the line.
+                            gated += 1
+                            continue
                         if schema:
                             schema["Match id"] = match_key
                             games[match_key] = schema
@@ -222,11 +311,21 @@ def fetch_all_schedules_batched(
                         # Store raw game keyed by its id for compile later
                         raw_games_by_id[raw_id] = game
 
+                if _held_last_logged.get(league_id, 0) != gated:
+                    _held_last_logged[league_id] = gated
+                    print(f"  ⏳ {league_name}: {gated} game(s) held — outside "
+                          f"{SPORT_POST_WINDOW_HOURS.get(league_name)}h-to-post window")
+
                 if games:
                     if league_name in all_results:
                         all_results[league_name].update(games)
                     else:
                         all_results[league_name] = games
+                    skip_state[league_name]["empty_count"] = 0
+                elif gated:
+                    # The board is live, we are just early. Don't let the
+                    # empty-league skip put this league to sleep — that would
+                    # delay the first publish once a game enters the window.
                     skip_state[league_name]["empty_count"] = 0
                 else:
                     state = skip_state.get(league_name, {"empty_count": 0, "skip_remaining": 0})
@@ -274,8 +373,14 @@ def main():
     except:
         pass
 
-    # Use hardcoded league map (MLB + FIFA World Cup soccer only)
+    # Hardcoded map (MLB + FIFA World Cup soccer + NCAAF) plus any extra
+    # football boards the book lists for this account
     league_map = LEAGUE_MAP.copy()
+    refresh_ncaaf_league_map(api, league_map)
+    ncaaf_next_discovery = time.time() + NCAAF_REDISCOVER_S
+    print(f"🏈 NCAAF leagues: {sorted(k for k, v in league_map.items() if v['name'] == NCAAF_SPORT)} | "
+          f"window {SPORT_POST_WINDOW_HOURS.get(NCAAF_SPORT)}h to post | "
+          f"limits {SPORT_LIMITS.get(NCAAF_SPORT)}")
 
     print(f"📊 Monitoring {len(league_map)} leagues")
 
@@ -305,6 +410,10 @@ def main():
             print(f"{'=' * 60}")
 
             try:
+                if time.time() >= ncaaf_next_discovery:
+                    refresh_ncaaf_league_map(api, league_map)
+                    ncaaf_next_discovery = time.time() + NCAAF_REDISCOVER_S
+
                 # Fetch ALL schedules in batched calls
                 league_results, raw_games_by_id = fetch_all_schedules_batched(api, league_map, skip_state)
 
@@ -428,6 +537,16 @@ def main():
                                     print(f"  📊 Mapped {limits_mapped} limits total")
                         except Exception as e:
                             print(f"⚠️ Compile limits error: {str(e)[:100]}")
+
+                # Per-sport limit policy (cap compile limits / fill gaps) —
+                # on what gets sent AND on what gets saved, so the carry-
+                # forward above keeps handing out policy-shaped numbers.
+                for _, current_games, games_to_send, _, _ in league_change_data:
+                    for g in games_to_send:
+                        apply_sport_limits(g)
+                for league_name, current_games in league_results.items():
+                    for schema in current_games.values():
+                        apply_sport_limits(schema)
 
                 # Save state AFTER compile so limits are persisted
                 for league_name, current_games in league_results.items():
