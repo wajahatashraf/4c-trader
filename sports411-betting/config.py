@@ -14,7 +14,7 @@ if MODE == "PROD":
     LOGIN_URL = "https://be.sports411.ag/en/logout/"
     MAIN_URL = "https://be.sports411.ag/en/sports/basketball/nba/game-lines/"
     USERNAME = "95863"
-    PASSWORD = ':iA0!9n"64T8'
+    PASSWORD = '#f#cPH3JQStigY'
     USER_ID = os.getenv("USER_ID", "5273058")
     TELEGRAM_CHAT_ID = "-5256864361"
     print("🔴 RUNNING IN PRODUCTION MODE - REAL MONEY BETS")
@@ -22,7 +22,7 @@ else:
     LOGIN_URL = "https://be.sports411.ag/en/logout/"
     MAIN_URL = "https://be.sports411.ag/en/sports/basketball/nba/game-lines/"
     USERNAME = "95863"
-    PASSWORD = ':iA0!9n"64T8'
+    PASSWORD = '#f#cPH3JQStigY'
     USER_ID = os.getenv("USER_ID", "5273058")
     TELEGRAM_CHAT_ID = "-5256864361"
     print("🟡 RUNNING IN DEVELOPMENT MODE - TEST BETS ONLY")

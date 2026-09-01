@@ -47,7 +47,7 @@ gcloud compute instances create-with-container $VM_NAME \
   --container-env=SPORTS411_CATALOG_FILE=/data/league_ids.json \
   --container-mount-host-path=mount-path=/data,host-path=/var/lib/sports411,mode=rw \
   --container-env='PROD_USERNAME=95863' \
-  --container-env='PROD_PASSWORD=:iA0!9n"64T8' \
+  --container-env='PROD_PASSWORD=#f#cPH3JQStigY' \
   --container-env='TELEGRAM_BOT_TOKEN=8558614844:AAE40HrWbswm3FzxBoQ6kQPaFrv9HmGq07M' \
   --tags=sports411-betting-server \
   --boot-disk-size=30GB \
