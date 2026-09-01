@@ -48,9 +48,12 @@ RUN pip install --no-cache-dir -r requirements.txt
 # Copy application files
 COPY bet_placer.py .
 COPY browser.py .
+COPY catalog.py .
 COPY config.py .
+COPY fourc_games.py .
 COPY game_matcher.py .
 COPY main.py .
+COPY matcher.py .
 COPY monitors.py .
 COPY odds.py .
 COPY scheduler.py .

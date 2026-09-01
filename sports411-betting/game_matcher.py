@@ -8,6 +8,7 @@ import time
 
 from browser import timed_call_api
 from config import SCHEDULE_URL, SPORT_VALUES, SPORT_ALIASES
+from matcher import resolve_s411_game, tolerance_for
 from odds import format_odds, odds_within_tolerance, extract_line_data, find_matching_line, extract_from_line
 from session import lock, relogin, create_new_driver, get_driver_generation
 
@@ -23,6 +24,62 @@ def _ensure_list(obj):
     if isinstance(obj, list):
         return obj
     return [obj]
+
+
+def _schedule_payload(leagues_id_list):
+    """The GetSchedule request body for one `LeaguesIdList` value."""
+    return {
+        "o": {
+            "BORequestData": {
+                "BOParameters": {
+                    "BORt": {},
+                    "LeaguesIdList": leagues_id_list,
+                    "LanguageId": "0",
+                    "LineStyle": "E",
+                    "LinkDeriv": "true",
+                    "ScheduleType": "american",
+                }
+            }
+        }
+    }
+
+
+def probe_leagues(leagues_id_list=""):
+    """READ-ONLY: ask GetSchedule for `leagues_id_list` and report what came
+    back, grouped by the games' own `idlg`.
+
+    This exists to discover `LeaguesIdList` ids. SPORT_VALUES was hand-built
+    from ids read off the site (NBA 3, NHL 7, MLB 5, WORLD-CUP 12641), and a
+    league missing from it has no board to fetch — so hedges for it cannot
+    match. Point this at a candidate id (or "" to see what the account returns
+    by default) and read the ids straight off the response.
+    """
+    import session
+
+    with lock:
+        if session.driver is None:
+            create_new_driver()
+
+        _, resp, duration = timed_call_api(session.driver, SCHEDULE_URL, _schedule_payload(leagues_id_list))
+
+    games, _ = _parse_schedule_response(resp)
+
+    by_league = {}
+    for g in games.values():
+        key = str(g.get("idlg", "?"))
+        entry = by_league.setdefault(
+            key, {"idlg": key, "idspt": g.get("idspt"), "games": 0, "sample": None}
+        )
+        entry["games"] += 1
+        if entry["sample"] is None:
+            entry["sample"] = f'{g.get("vtm", "?")} @ {g.get("htm", "?")}'
+
+    return {
+        "requested": leagues_id_list,
+        "duration_s": round(duration, 2),
+        "total_games": len(games),
+        "leagues": sorted(by_league.values(), key=lambda e: -e["games"]),
+    }
 
 
 def _parse_schedule_response(resp_text):
@@ -70,10 +127,14 @@ def _parse_schedule_response(resp_text):
 #  FETCH LIVE GAMES
 # ═══════════════════════════════════════════════════════════════
 
-def fetch_live_games(sport=None):
+def fetch_live_games(sport=None, league_ids=None):
     """
     Fetch fresh game data in real-time from Sports411 GetSchedule API.
     If sport is provided, only fetch that sport. Otherwise fetch all sports.
+    `league_ids` overrides both: fetch exactly those boards, which is how a
+    catalogue-resolved game is read (its league may have no SPORT_VALUES entry
+    at all). Ids are sent as ONE comma-separated list — GetSchedule accepts
+    that, so N boards cost one round trip.
     Returns (dict of {idgm: game_data}, dict of {uuid_upper: idgm})
     """
     import session  # import module to read current driver
@@ -86,7 +147,9 @@ def fetch_live_games(sport=None):
         all_uuid_index = {}
 
         # Resolve sport aliases
-        if sport and sport in SPORT_ALIASES:
+        if league_ids:
+            sports_to_fetch = {"catalog": ",".join(str(i) for i in league_ids)}
+        elif sport and sport in SPORT_ALIASES:
             alias_sports = SPORT_ALIASES[sport]
             sports_to_fetch = {s: SPORT_VALUES[s] for s in alias_sports if s in SPORT_VALUES}
             print(f"🔀 Sport alias '{sport}' → fetching {list(sports_to_fetch.keys())}")
@@ -96,20 +159,7 @@ def fetch_live_games(sport=None):
             sports_to_fetch = SPORT_VALUES
 
         for sport_name, league_id in sports_to_fetch.items():
-            payload = {
-                "o": {
-                    "BORequestData": {
-                        "BOParameters": {
-                            "BORt": {},
-                            "LeaguesIdList": league_id,
-                            "LanguageId": "0",
-                            "LineStyle": "E",
-                            "LinkDeriv": "true",
-                            "ScheduleType": "american"
-                        }
-                    }
-                }
-            }
+            payload = _schedule_payload(league_id)
 
             try:
                 _, resp, duration = timed_call_api(session.driver, SCHEDULE_URL, payload)
@@ -138,25 +188,79 @@ def fetch_live_games(sport=None):
 #  MATCH SINGLE GAME
 # ═══════════════════════════════════════════════════════════════
 
-def match_game(payload, live_games, uuid_index=None):
-    """Match payload to a live game. Returns (game, None) or (None, mismatches)."""
-    print("🔎 Matching payload:", payload)
+def _resolve_match_id(payload, live_games, uuid_index=None, quiet=False):
+    """Resolve the payload's game identity to a Sports411 idgm.
+
+    Precedence: `uuid` → `match_id` → `fourc_game_id`. The last one is resolved
+    against the schedule that was JUST fetched, using the same team-name +
+    start-time rules /api/matched-games reports on, so a caller that only knows
+    a 4Casters game id never has to carry Sports411 identifiers.
+
+    Returns (match_id, error_dict | None). An identity that cannot be resolved is
+    an error — never a fallback to some other game on the board.
+    """
+    def say(msg):
+        if not quiet:
+            print(msg)
 
     match_id = payload.get("match_id")
     match_id = str(match_id) if match_id is not None else ""
     payload_uuid = (payload.get("uuid") or "").strip().upper()
-    bet_to_place = payload.get("bet_to_place", {})
-    is_aggregator_bet = payload.get("is_aggregator_bet", False)
 
     # ── Resolve UUID to match_id if provided ──
     if payload_uuid and uuid_index:
         resolved_id = uuid_index.get(payload_uuid)
-        if resolved_id:
-            print(f"🔗 UUID {payload_uuid} → resolved to match_id {resolved_id}")
-            match_id = resolved_id
-        else:
-            print(f"❌ No game found with UUID: {payload_uuid}")
-            return None, [{"error": f"UUID {payload_uuid} not found in live data", "uuid": payload_uuid}]
+        if not resolved_id:
+            say(f"❌ No game found with UUID: {payload_uuid}")
+            return "", {"error": f"UUID {payload_uuid} not found in live data", "uuid": payload_uuid}
+        say(f"🔗 UUID {payload_uuid} → resolved to match_id {resolved_id}")
+        return resolved_id, None
+
+    if match_id:
+        return match_id, None
+
+    # ── Resolve a 4Casters game id by team name + start time ──
+    fourc_game = payload.get("_fourc_game")
+    if fourc_game:
+        sg, reason = resolve_s411_game(
+            fourc_game,
+            list(live_games.values()),
+            tolerance_minutes=tolerance_for(fourc_game.get("league")),
+        )
+        if not sg:
+            say(f"❌ 4C game {fourc_game.get('id')} not matched: {reason}")
+            return "", {
+                "error": f"4C game {fourc_game.get('id')} not found on the Sports411 board: {reason}",
+                "fourc_game_id": fourc_game.get("id"),
+                "teams": [fourc_game.get("away_name"), fourc_game.get("home_name")],
+            }
+        resolved_id = str(sg.get("idgm"))
+        # Write it back: downstream code keys the odds-mismatch classifier and
+        # the notifications off payload["match_id"], so without this a
+        # fourc_game_id request that FOUND its game but lost on odds would be
+        # reported as "no matching game" (404, oddsDifferent: false) instead of
+        # the odds move it actually was.
+        payload["match_id"] = resolved_id
+        say(
+            f"🔗 4C game {fourc_game.get('id')} "
+            f"({fourc_game.get('away_name')} @ {fourc_game.get('home_name')}) "
+            f"→ match_id {resolved_id}"
+        )
+        return resolved_id, None
+
+    return match_id, None
+
+
+def match_game(payload, live_games, uuid_index=None):
+    """Match payload to a live game. Returns (game, None) or (None, mismatches)."""
+    print("🔎 Matching payload:", payload)
+
+    bet_to_place = payload.get("bet_to_place", {})
+    is_aggregator_bet = payload.get("is_aggregator_bet", False)
+
+    match_id, identity_error = _resolve_match_id(payload, live_games, uuid_index)
+    if identity_error:
+        return None, [identity_error]
 
     game = live_games.get(match_id)
     if not game:
@@ -260,7 +364,9 @@ def match_game_with_retry(payload, max_retries=3):
         gen_before = get_driver_generation()
 
         try:
-            live_games, uuid_index = fetch_live_games(sport=sport_name)
+            live_games, uuid_index = fetch_live_games(
+                sport=sport_name, league_ids=payload.get("_league_ids")
+            )
             game, mismatches = match_game(payload, live_games, uuid_index=uuid_index)
 
             if game:
@@ -268,14 +374,10 @@ def match_game_with_retry(payload, max_retries=3):
 
             last_mismatch = mismatches
 
-            # Resolve effective match_id (could come from UUID)
-            raw_match_id = payload.get("match_id")
-            effective_match_id = str(raw_match_id) if raw_match_id is not None else ""
-            payload_uuid = (payload.get("uuid") or "").strip().upper()
-            if payload_uuid and uuid_index:
-                resolved = uuid_index.get(payload_uuid)
-                if resolved:
-                    effective_match_id = resolved
+            # Resolve effective match_id (could come from uuid or fourc_game_id)
+            effective_match_id, _ = _resolve_match_id(
+                payload, live_games, uuid_index, quiet=True
+            )
 
             if effective_match_id in live_games:
                 last_game = live_games[effective_match_id]
