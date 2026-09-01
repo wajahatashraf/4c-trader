@@ -764,14 +764,56 @@ def _handle_min_wager_retry(errors, game, bet_to_place, attempt,
     return result
 
 
+# ── limit retry ladder ───────────────────────────────────────
+STEP_DOWN_FACTOR = 0.9
+STEP_DOWN_TRIES = 3
+
+
+def limit_retry_amounts(effective_cap, original_amount):
+    """
+    The amounts to try after the book refuses a bet for exceeding a limit,
+    best first.
+
+    Two cases, because the book gives us two very different qualities of
+    information:
+
+      * It named a usable ceiling -> aim straight at it, then halve twice.
+        Strictly better than blind decrements: asking $5,000 against a $1,000
+        limit, a 10% step-down burns three round trips still over the line
+        while the stated cap lands on the first retry.
+
+      * It said "0 remaining to wager on this line" -> that number is NOT
+        trustworthy. Betwar reports 0 remaining on over-limit refusals
+        generally, not only when a line is genuinely spent (Zack,
+        2026-09-01). We used to fail immediately on it and threw away bets
+        that would have fit. The tell is in our own logs: a $500 bet refused
+        against a $1,000 limit with "0 remaining" — which cannot both be true
+        unless the line really was exhausted, and it was not.
+
+        With no believable ceiling to aim at, walk the ORIGINAL amount down
+        10% at a time and let the book decide.
+
+    Caller skips any amount that is not strictly below what was just rejected,
+    so a cap at or above the original naturally yields nothing to try.
+    """
+    original = float(original_amount or 0)
+    if effective_cap > 0:
+        return [effective_cap, effective_cap * 0.5, effective_cap * 0.25]
+    return [
+        original * (STEP_DOWN_FACTOR ** n) for n in range(1, STEP_DOWN_TRIES + 1)
+    ]
+
+
 def _handle_max_wager_limit_retry(errors, game, bet_to_place, expected_vs_actual,
                                    start_time, is_aggregator_bet, retries_attempted=None):
     """
     Handle a max-wager / account cap error, e.g. 'Exceeds your account setting
     limit of X' or 'Your maximum wager is X until N hours before the game time'.
-    Retry sequence: cap amount → 50% of cap → 25% of cap → fail. When the book
-    also says 'You have N remaining to wager on this line', the cap is N —
-    and N=0 fails immediately, since no amount can fit.
+    Retry sequence when the book names a usable ceiling: cap → 50% → 25% →
+    fail. When it instead reports 'You have 0 remaining to wager on this
+    line' — which it does on over-limit refusals generally, not just genuinely
+    spent lines — that signal is ignored and the ORIGINAL amount is stepped
+    down 10% at a time, three tries. See limit_retry_amounts.
     Inner retries run place_bet with in_limit_retry=True so they can never land
     back in this handler: the mutual recursion otherwise loops at the cap amount
     until the stack blows (took the server down 5x on 2026-08-23).
@@ -787,16 +829,12 @@ def _handle_max_wager_limit_retry(errors, game, bet_to_place, expected_vs_actual
     remaining_note = f" (${remaining:,.2f} remaining on this line)" if remaining is not None else ""
     print(f"🚫 Account limit is ${max_limit:,.0f}{remaining_note}, bet was ${original_amount:,.0f}")
 
+    retry_amounts = limit_retry_amounts(effective_cap, original_amount)
     if effective_cap <= 0:
-        print("❌ Line allowance exhausted ($0 remaining) — no amount can fit, not retrying")
-        return _fail(game, bet_to_place,
-                     f"Account limit ${max_limit:,.0f} reached — $0 remaining on this line",
-                     expected_vs_actual, start_time, is_aggregator_bet,
-                     retries_attempted=retries_attempted)
-
-    # Build retry amounts: cap, 50% of cap, 25% of cap — skipping any amount
-    # that isn't lower than what the book just rejected
-    retry_amounts = [effective_cap, effective_cap * 0.5, effective_cap * 0.25]
+        print(
+            f"⚠️ Book claims $0 remaining; treating that as unreliable and "
+            f"stepping down 10% from ${float(original_amount):,.2f}"
+        )
 
     for i, retry_amount in enumerate(retry_amounts):
         retry_amount = round(retry_amount, 2)
@@ -838,7 +876,8 @@ def _handle_max_wager_limit_retry(errors, game, bet_to_place, expected_vs_actual
             return result
 
     # All retry amounts failed (or none was lower than the rejected amount)
-    print(f"❌ All max-limit retries failed (cap ${effective_cap:,.2f})")
+    ladder = "cap" if effective_cap > 0 else "10% step-down"
+    print(f"❌ All max-limit retries failed ({ladder}, cap ${effective_cap:,.2f})")
     return _fail(game, bet_to_place,
                  f"Exceeds account limit of ${max_limit:,.0f} — all reduced amounts failed",
                  expected_vs_actual, start_time, is_aggregator_bet,
